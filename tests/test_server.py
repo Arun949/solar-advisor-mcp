@@ -29,6 +29,7 @@ async def _run():
         assert plan["savings_vs_default_eur"] > 0
         assert plan["cost_with_plan_eur"] <= plan["cost_default_rule_eur"]
         assert "Battery plan for Atelier Test" in plan["summary"]
+        assert plan["pv_source"] == "clearsky"
 
         r = await c.call_tool("get_tariff", {"tariff_id": "edf_hphc_night", "day": "2026-12-16"})
         assert r.structured_content["windows"][0]["period"] == "HC"

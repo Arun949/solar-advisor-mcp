@@ -84,6 +84,7 @@ class DailyPlan(BaseModel):
     site_id: str
     day: date
     tariff_id: str
+    pv_source: str = Field("", description="Weather source actually used for the PV forecast")
     cost_with_plan_eur: float
     cost_default_rule_eur: float
     cost_no_battery_eur: float

@@ -65,6 +65,7 @@ def build_plan(
         site_id=site.site_id,
         day=day,
         tariff_id=site.tariff_id,
+        pv_source=pv_used,
         cost_with_plan_eur=round(plan.cost_eur, 2),
         cost_default_rule_eur=round(cost_default, 2),
         cost_no_battery_eur=round(cost_none, 2),
