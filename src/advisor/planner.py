@@ -44,10 +44,11 @@ def build_plan(
     """Plan for one site and day. Returns the plan and the PV source actually used."""
     pv_kw, pv_used = pv_fc.forecast_pv(site.latitude, site.longitude, site.pv, day, pv_source, cloud_factor)
     pv_fc.record(site.site_id, day, pv_kw, pv_used)
+    load_report: dict = {"method": "profile"}
     if load_csv:
-        load_kw, _ = load_fc.forecast_load(load_fc.read_load_csv(load_csv), day)
+        load_kw, load_report = load_fc.forecast_load(load_fc.read_load_csv(load_csv), day)
     elif load_history is not None:  # measured load synced from the inverter
-        load_kw, _ = load_fc.forecast_load(load_history, day)
+        load_kw, load_report = load_fc.forecast_load(load_history, day)
     else:
         load_kw = load_fc.profile_load(site.load_profile, site.daily_load_kwh, day)
     prices, color, tariff_note = tariffs.price_day(site.tariff_id, day, tempo_color, tempo_color_previous_day)
@@ -88,6 +89,7 @@ def build_plan(
         tariff_id=site.tariff_id,
         pv_source=pv_used,
         tempo_color=color,
+        load_forecast_method=load_report["method"],
         tariff_note=tariff_note,
         cost_with_plan_eur=round(cost_plan, 2),
         cost_default_rule_eur=round(cost_default, 2),

@@ -23,7 +23,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from advisor import notify, planner, savings, store, tariffs
+from advisor import notify, planner, savings, store, tariffs, tracking
 from advisor import optimize as opt
 from advisor.forecast import load as load_fc
 from advisor.forecast import pv as pv_fc
@@ -388,6 +388,7 @@ def daily_plan(
         include_slots=include_slots,
     )
     store.save_plan(plan)
+    tracking.log_plan(plan, "daily_plan")
     return plan
 
 
@@ -403,10 +404,10 @@ def get_load_forecast(site_id: str, day: str = "tomorrow", load_csv_path: str | 
     site = store.get_site(site_id)
     d = _parse_day(day)
     synced = None if load_csv_path else planner.synced_load(site_id)
-    if load_csv_path:
-        kw, report = load_fc.forecast_load(load_fc.read_load_csv(_csv_path(load_csv_path)), d)
-    elif synced is not None:
-        kw, report = load_fc.forecast_load(synced, d)
+    if load_csv_path or synced is not None:
+        history = load_fc.read_load_csv(_csv_path(load_csv_path)) if load_csv_path else synced
+        kw, report = load_fc.forecast_load(history, d)
+        tracking.log_load_backtest(site_id, d, report)
     else:
         kw = load_fc.profile_load(site.load_profile, site.daily_load_kwh, d)
         report = {"method": "profile", "reason": f"no history given; '{site.load_profile}' profile scaled to "
@@ -464,6 +465,7 @@ def estimate_savings(
         site, _meter_history(site_id, meter_csv_path), s, e, red, white, initial_soc_pct, spot,
     )
     report.tariff_note = colors_note
+    tracking.log_savings(report)
     if not include_daily:
         report.daily = []
     return report
@@ -488,6 +490,7 @@ def score_pv_forecasts(
     site = store.get_site(site_id)
     report = pv_score.score(site, _meter_history(site_id, meter_csv_path), date.fromisoformat(start),
                             date.fromisoformat(end), day_ahead_only)
+    tracking.log_pv_score(report)
     if not include_daily:
         report.daily = []
     return report

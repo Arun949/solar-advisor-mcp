@@ -89,6 +89,7 @@ class DailyPlan(BaseModel):
     pv_source: str = Field("", description="Weather source actually used for the PV forecast")
     tempo_color: str | None = Field(None, description="Tempo colour used for the day (Tempo tariffs only)")
     tariff_note: str = Field("", description="Where the Tempo colour came from, or what was assumed")
+    load_forecast_method: str = Field("profile", description="model, last_week or profile")
     cost_with_plan_eur: float
     cost_default_rule_eur: float
     cost_no_battery_eur: float

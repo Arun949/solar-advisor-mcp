@@ -23,7 +23,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
-from advisor import planner, store
+from advisor import planner, store, tracking
 from advisor.models import TZ, DailyPlan, Site
 
 
@@ -137,6 +137,7 @@ def nightly(day: date | None = None, site_ids: list[str] | None = None) -> list[
             plan, _ = planner.build_plan(site, day, load_history=planner.synced_load(site.site_id),
                                          language=site.language)
             store.save_plan(plan)
+            tracking.log_plan(plan, "nightly")
             status, detail = send(render(plan, site))
             results.append(NightlyResult(site_id=site.site_id, day=day, status=status,
                                          detail="; ".join(x for x in (detail, sync_note) if x),
