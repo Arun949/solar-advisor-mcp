@@ -29,15 +29,17 @@ from advisor.models import (
     PVSystem,
     ScheduleResult,
     Site,
+    SpotPrices,
     TariffDay,
     TempoColors,
 )
+from advisor.sources import entsoe as entsoe_src
 from advisor.sources import tempo as tempo_src
 
 mcp = MCPServer(
     name="solar-advisor",
     title="Solar + battery advisor",
-    version="0.3.0",
+    version="0.4.0",
     instructions=(
         "Advises French small businesses that own solar panels and a battery. Register a site once, "
         "then call daily_plan for tomorrow's charge/discharge plan and its savings versus the "
@@ -170,6 +172,31 @@ def get_tempo_colors(start: str = "today", end: str = "tomorrow") -> TempoColors
 
 
 @mcp.tool()
+def get_spot_prices(day: str = "tomorrow") -> SpotPrices:
+    """French day-ahead (spot) electricity prices for a day, per 15-min slot, in EUR/MWh.
+
+    Published by ENTSO-E around 13:00 the day before. Needs ENTSOE_API_TOKEN (free). Returns the
+    cheapest and dearest hours too. Negative prices happen on sunny, windy days.
+    """
+    d = _parse_day(day)
+    try:
+        s = entsoe_src.day_prices(d)
+    except entsoe_src.SpotUnavailable as exc:
+        raise ValueError(str(exc)) from None
+    hourly = s.groupby(s.index.hour).mean()
+    return SpotPrices(
+        day=d, source=entsoe_src.SOURCE,
+        mean_eur_mwh=round(float(s.mean()), 2), min_eur_mwh=round(float(s.min()), 2),
+        max_eur_mwh=round(float(s.max()), 2),
+        cheapest_hours=[f"{h:02d}:00" for h in hourly.nsmallest(3).index],
+        dearest_hours=[f"{h:02d}:00" for h in hourly.nlargest(3).index],
+        negative_slots=int((s < 0).sum()),
+        hourly_avg_eur_mwh={f"{h:02d}:00": round(float(v), 2) for h, v in hourly.items()},
+        slot_eur_mwh=[round(float(v), 2) for v in s],
+    )
+
+
+@mcp.tool()
 def get_tariff(
     tariff_id: str,
     day: str = "tomorrow",
@@ -183,15 +210,14 @@ def get_tariff(
     """
     d = _parse_day(day)
     t = tariffs.get(tariff_id)
-    color, prev, note = tariffs.resolve_tempo(tariff_id, d, tempo_color, tempo_color_previous_day)
-    prices = tariffs.slot_prices(tariff_id, d, color, prev)
+    prices, color, note = tariffs.price_day(tariff_id, d, tempo_color, tempo_color_previous_day)
     return TariffDay(
         tariff_id=tariff_id,
         name=t["name"],
         day=d,
         as_of=str(t["as_of"]),
         source=t["source"],
-        tempo_color=color if tariffs.is_tempo(tariff_id) else None,
+        tempo_color=color,
         note=note,
         windows=[PriceWindow(**w) for w in tariffs.summarize_periods(prices)],
     )
@@ -331,8 +357,15 @@ def estimate_savings(
         if unknown:
             colors_note += f"; {unknown} day(s) unknown, counted as blue"
         colors_note = "; ".join([colors_note, *notes])
+    spot = None
+    if tariffs.is_spot(site.tariff_id):
+        try:
+            spot = entsoe_src.fetch_range(s, e)
+        except entsoe_src.SpotUnavailable as exc:
+            raise ValueError(str(exc)) from None
+        colors_note = f"Day-ahead prices from {entsoe_src.SOURCE}"
     report = savings.estimate(
-        site, load_fc.read_meter_csv(meter_csv_path), s, e, red, white, initial_soc_pct,
+        site, load_fc.read_meter_csv(meter_csv_path), s, e, red, white, initial_soc_pct, spot,
     )
     report.tariff_note = colors_note
     if not include_daily:

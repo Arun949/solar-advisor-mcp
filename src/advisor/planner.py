@@ -34,9 +34,7 @@ def build_plan(
         load_kw, _ = load_fc.forecast_load(load_fc.read_load_csv(load_csv), day)
     else:
         load_kw = load_fc.profile_load(site.load_profile, site.daily_load_kwh, day)
-    color, color_prev, tariff_note = tariffs.resolve_tempo(
-        site.tariff_id, day, tempo_color, tempo_color_previous_day)
-    prices = tariffs.slot_prices(site.tariff_id, day, color, color_prev)
+    prices, color, tariff_note = tariffs.price_day(site.tariff_id, day, tempo_color, tempo_color_previous_day)
 
     pv, ld, p_imp = pv_kw.to_numpy(), load_kw.to_numpy(), prices["price"].to_numpy()
     p_exp = np.full(len(pv), site.export_price_eur_kwh)
@@ -51,8 +49,7 @@ def build_plan(
 
     blocks = report.blocks(prices.index, plan.charge_kw, plan.discharge_kw, pv, ld)
     summary = report.summary_text(site.name, day.isoformat(), blocks, cost_plan, cost_default, language)
-    is_tempo = tariffs.is_tempo(site.tariff_id)
-    if is_tempo:
+    if color:
         fr = {"blue": "bleu", "white": "blanc", "red": "rouge"}
         summary = (f"Jour Tempo {fr[color]}. " if language == "fr" else f"Tempo {color} day. ") + summary
 
@@ -74,7 +71,7 @@ def build_plan(
         day=day,
         tariff_id=site.tariff_id,
         pv_source=pv_used,
-        tempo_color=color if is_tempo else None,
+        tempo_color=color,
         tariff_note=tariff_note,
         cost_with_plan_eur=round(cost_plan, 2),
         cost_default_rule_eur=round(cost_default, 2),

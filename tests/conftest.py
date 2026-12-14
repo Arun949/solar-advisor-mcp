@@ -8,3 +8,4 @@ def temp_db(tmp_path, monkeypatch):
     monkeypatch.setenv("OPEN_METEO_API_KEY", "")
     # Tempo colours: cache only, unless a test passes its own mock client.
     monkeypatch.setenv("SOLAR_ADVISOR_TEMPO", "off")
+    monkeypatch.setenv("ENTSOE_API_TOKEN", "")

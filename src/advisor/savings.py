@@ -98,6 +98,7 @@ def estimate(
     tempo_red_days: list[date] | None = None,
     tempo_white_days: list[date] | None = None,
     initial_soc_pct: float = 50.0,
+    spot_eur_mwh: pd.Series | None = None,
 ) -> SavingsReport:
     """Replay [start, end] on measured data (`history` has columns load_kw and pv_kw)."""
     red, white = set(tempo_red_days or []), set(tempo_white_days or [])
@@ -123,7 +124,11 @@ def estimate(
             d += timedelta(days=1)
             continue
         load, pv = day_data["load_kw"].to_numpy(), day_data["pv_kw"].to_numpy()
-        price = tariffs.slot_prices(site.tariff_id, d, colour(d), colour(d - timedelta(days=1)))["price"].to_numpy()
+        price = tariffs.slot_prices(site.tariff_id, d, colour(d), colour(d - timedelta(days=1)),
+                                    spot_eur_mwh)["price"].to_numpy()
+        if np.isnan(price).any():  # spot tariff and no price for this day
+            d += timedelta(days=1)
+            continue
         p_exp = np.full(len(idx), site.export_price_eur_kwh)
 
         def cost(s: optimize.Schedule, price=price, p_exp=p_exp) -> float:
@@ -177,7 +182,7 @@ def estimate(
     soc["perfect"] = float(perfect.soc_kwh[-1])
 
     # Value the batteries' final charge equally: refill any shortfall vs the default run at the cheapest price.
-    last_price = float(np.min(price))
+    last_price = float(np.min(series[-1][2]))  # last replayed day (skipped days have no prices)
     eff = site.battery.round_trip_efficiency
 
     def end_adjust(name: str) -> float:

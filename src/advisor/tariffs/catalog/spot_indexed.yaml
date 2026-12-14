@@ -1,0 +1,9 @@
+id: spot_indexed
+name: Spot-indexed (dynamic) price, France day-ahead + fixed adder
+kind: spot
+currency: EUR
+unit: EUR/kWh incl. taxes
+as_of: "2026-02-01"
+source: "Example dynamic offer: import price = day-ahead price (ENTSO-E, per 15 min) x spot_factor + adder. The adder stands for network (TURPE), taxes and supplier margin and is an approximate example: replace it with the customer's contract."
+spot_factor: 1.2
+adder_eur_kwh: 0.11

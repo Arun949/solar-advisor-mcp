@@ -86,3 +86,20 @@ def test_m2_tools_end_to_end(history, tmp_path):
     path = tmp_path / "meter.csv"
     sample.write_csv(history, str(path))
     anyio.run(_tools, str(path))
+
+
+def test_estimate_savings_on_spot_prices(history):
+    import pandas as pd
+
+    from advisor.models import day_slots
+
+    days = [date(2026, 10, d) for d in range(13, 17)]
+    idx = day_slots(days[0]).append([day_slots(d) for d in days[1:]])
+    # Cheap nights and midday, dear evening peak; one missing day is skipped.
+    hour = idx.hour.to_numpy()
+    spot = pd.Series(np.where((hour >= 18) & (hour < 21), 250.0, np.where(hour < 6, 40.0, 90.0)), index=idx)
+    site = SITE.model_copy(update={"tariff_id": "spot_indexed"})
+    rep = savings.estimate(site, history, days[0], date(2026, 10, 17), spot_eur_mwh=spot)
+    assert rep.days == 4
+    assert rep.cost_perfect_eur <= rep.cost_default_eur + 1e-6
+    assert rep.savings_plan_vs_default_eur > 0
