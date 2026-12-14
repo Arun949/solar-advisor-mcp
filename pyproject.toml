@@ -1,6 +1,6 @@
 [project]
 name = "solar-advisor-mcp"
-version = "0.1.0"
+version = "0.2.0"
 description = "MCP server that turns PV forecasts, load forecasts and French tariffs into a daily battery charge/discharge plan."
 readme = "README.md"
 requires-python = ">=3.11,<3.15"
