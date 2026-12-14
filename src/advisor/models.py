@@ -85,6 +85,8 @@ class DailyPlan(BaseModel):
     day: date
     tariff_id: str
     pv_source: str = Field("", description="Weather source actually used for the PV forecast")
+    tempo_color: str | None = Field(None, description="Tempo colour used for the day (Tempo tariffs only)")
+    tariff_note: str = Field("", description="Where the Tempo colour came from, or what was assumed")
     cost_with_plan_eur: float
     cost_default_rule_eur: float
     cost_no_battery_eur: float
@@ -119,6 +121,8 @@ class TariffDay(BaseModel):
     day: date
     as_of: str
     source: str
+    tempo_color: str | None = Field(None, description="Tempo colour used for the day (Tempo tariffs only)")
+    note: str = ""
     windows: list[PriceWindow]
 
 
@@ -141,3 +145,12 @@ class LoadForecast(BaseModel):
     total_kwh: float
     peak_kw: float
     slot_kw: list[float]
+
+
+class TempoColors(BaseModel):
+    start: date
+    end: date
+    source: str
+    colors: dict[str, str] = Field(description="YYYY-MM-DD -> blue, white, red or unknown")
+    counts: dict[str, int]
+    note: str = ""

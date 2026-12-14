@@ -47,6 +47,7 @@ class SavingsReport(BaseModel):
     capture_rate: float | None
     load_forecast_method: str
     method: str
+    tariff_note: str = ""
     daily: list[DaySavings]
 
 
