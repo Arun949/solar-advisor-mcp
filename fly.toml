@@ -1,0 +1,40 @@
+# Fly.io deployment (Paris region). One machine: the SQLite database lives on its volume.
+#   fly launch --no-deploy --copy-config --name <your-app-name>
+#   fly volumes create advisor_data --region cdg --size 1
+#   fly secrets set SOLAR_ADVISOR_TOKENS=<token1>,<token2> ENTSOE_API_TOKEN=<optional>
+#   fly secrets set SOLAR_ADVISOR_PUBLIC_HOSTS=<your-app-name>.fly.dev
+#   fly deploy
+app = "solar-advisor-mcp"
+primary_region = "cdg"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  PORT = "8000"
+
+[mounts]
+  source = "advisor_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8000
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 20
+    hard_limit = 40
+
+[[http_service.checks]]
+  grace_period = "15s"
+  interval = "30s"
+  method = "GET"
+  path = "/healthz"
+  timeout = "5s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "1gb"

@@ -1,6 +1,6 @@
 [project]
 name = "solar-advisor-mcp"
-version = "0.5.0"
+version = "0.6.0"
 description = "MCP server that turns PV forecasts, load forecasts and French tariffs into a daily battery charge/discharge plan."
 readme = "README.md"
 requires-python = ">=3.12,<3.15"
@@ -16,6 +16,8 @@ dependencies = [
     "scikit-learn>=1.5",
     "holidays>=0.60",
     "defusedxml>=0.7",
+    "starlette>=0.40",
+    "uvicorn>=0.30",
 ]
 
 [project.optional-dependencies]

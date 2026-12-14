@@ -78,19 +78,24 @@ jobs:
         run: unzip -l dist/*.whl | grep -q "advisor/tariffs/catalog/edf_tempo.yaml"
       - name: Docker image builds
         run: docker build -t solar-advisor-mcp:ci .
-      - name: Container serves MCP over HTTP
+      - name: Container serves MCP over HTTP, behind a token
         run: |
-          docker run -d --name advisor -p 8000:8000 solar-advisor-mcp:ci
-          for i in $(seq 1 20); do
-            curl -s -o /dev/null -X POST http://127.0.0.1:8000/mcp && break
+          docker run -d --name advisor -p 8000:8000 -e SOLAR_ADVISOR_TOKENS=ci-token solar-advisor-mcp:ci
+          for i in $(seq 1 30); do
+            curl -sf http://127.0.0.1:8000/healthz && break
             sleep 1
           done
+          code=$(curl -s -o /dev/null -w "%{http_code}" -X POST http://127.0.0.1:8000/mcp)
+          test "$code" = "401"
           uv run --with "mcp>=2.3,<3" python - <<'PY'
           import anyio
+          import httpx2
           from mcp import Client
+          from mcp.client.streamable_http import streamable_http_client
 
           async def main():
-              async with Client("http://127.0.0.1:8000/mcp") as c:
+              hc = httpx2.AsyncClient(headers={"Authorization": "Bearer ci-token"})
+              async with Client(streamable_http_client("http://127.0.0.1:8000/mcp", http_client=hc)) as c:
                   names = sorted(t.name for t in (await c.list_tools()).tools)
                   print(names)
                   assert "daily_plan" in names
