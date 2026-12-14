@@ -13,6 +13,8 @@ dependencies = [
     "httpx>=0.27",
     "pydantic>=2.7",
     "pyyaml>=6",
+    "scikit-learn>=1.5",
+    "holidays>=0.60",
 ]
 
 [project.optional-dependencies]

@@ -129,3 +129,15 @@ class ScheduleResult(BaseModel):
     charge_kw: list[float]
     discharge_kw: list[float]
     soc_kwh: list[float] = Field(description="State of charge at the end of each slot")
+
+
+class LoadForecast(BaseModel):
+    site_id: str
+    day: date
+    method: str = Field(description="model, last_week or profile")
+    wape_model: float | None = Field(None, description="Backtest error of the model (lower is better)")
+    wape_baseline: float | None = Field(None, description="Backtest error of same-weekday-last-week")
+    note: str = ""
+    total_kwh: float
+    peak_kw: float
+    slot_kw: list[float]

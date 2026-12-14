@@ -15,12 +15,14 @@ from typing import Literal
 from mcp.server.mcpserver import MCPServer
 
 from advisor import optimize as opt
-from advisor import planner, store, tariffs
+from advisor import planner, savings, store, tariffs
+from advisor.forecast import load as load_fc
 from advisor.forecast import pv as pv_fc
 from advisor.models import (
     TZ,
     Battery,
     DailyPlan,
+    LoadForecast,
     LoadProfile,
     PriceWindow,
     PVForecast,
@@ -225,8 +227,9 @@ def daily_plan(
 ) -> DailyPlan:
     """Tomorrow's battery plan for a site: when to charge and discharge, and the money it saves.
 
-    Combines the PV forecast, a load forecast (typical profile, or same weekday last week from
-    load_csv_path with columns timestamp,load_kw) and the site's tariff, then optimises. The
+    Combines the PV forecast, a load forecast (typical profile, or learned from load_csv_path with
+    columns timestamp,load_kw) and the site's tariff, then optimises. The plan is stored for the
+    monthly report. The
     savings compare with the inverter's default self-consumption setting. Set include_slots for
     the full 15-min detail.
     """
@@ -237,7 +240,62 @@ def daily_plan(
         initial_soc_pct=initial_soc_pct, load_csv=load_csv_path, language=language,
         include_slots=include_slots,
     )
+    store.save_plan(plan)
     return plan
+
+
+@mcp.tool()
+def get_load_forecast(site_id: str, day: str = "tomorrow", load_csv_path: str | None = None) -> LoadForecast:
+    """Consumption forecast for a site in kW per 15-min slot.
+
+    With load_csv_path (columns timestamp,load_kw; ideally 6+ weeks), a gradient-boosting model is
+    backtested against "same weekday last week" on the last 14 days and the better one is used; the
+    errors (WAPE, lower is better) are returned. Without it, the site's typical profile is used.
+    """
+    site = store.get_site(site_id)
+    d = _parse_day(day)
+    if load_csv_path:
+        kw, report = load_fc.forecast_load(load_fc.read_load_csv(load_csv_path), d)
+    else:
+        kw = load_fc.profile_load(site.load_profile, site.daily_load_kwh, d)
+        report = {"method": "profile", "reason": f"no history given; '{site.load_profile}' profile scaled to "
+                                                 f"{site.daily_load_kwh} kWh"}
+    return LoadForecast(
+        site_id=site_id, day=d, method=report["method"],
+        wape_model=report.get("wape_model"), wape_baseline=report.get("wape_baseline"),
+        note=report.get("reason", ""), total_kwh=round(float(kw.sum() * 0.25), 1),
+        peak_kw=round(float(kw.max()), 2), slot_kw=[round(float(v), 3) for v in kw],
+    )
+
+
+@mcp.tool()
+def estimate_savings(
+    site_id: str,
+    meter_csv_path: str,
+    start: str,
+    end: str,
+    tempo_red_days: list[str] | None = None,
+    tempo_white_days: list[str] | None = None,
+    initial_soc_pct: float = 50,
+    include_daily: bool = False,
+) -> savings.SavingsReport:
+    """Savings on measured data for a period (YYYY-MM-DD, inclusive), versus the inverter's default rule.
+
+    meter_csv_path needs columns timestamp, load_kw, pv_kw (15-min or hourly). Each day is replayed
+    three ways: default rule, a plan made the evening before and then followed, and the perfect-
+    knowledge optimum (upper bound). capture_rate = plan savings / perfect savings. For Tempo sites,
+    list the red and white days of the period (others count as blue).
+    """
+    site = store.get_site(site_id)
+    report = savings.estimate(
+        site, load_fc.read_meter_csv(meter_csv_path), date.fromisoformat(start), date.fromisoformat(end),
+        [date.fromisoformat(x) for x in tempo_red_days or []],
+        [date.fromisoformat(x) for x in tempo_white_days or []],
+        initial_soc_pct,
+    )
+    if not include_daily:
+        report.daily = []
+    return report
 
 
 @mcp.resource("tariffs://catalog", name="tariff_catalog", mime_type="application/json")
@@ -250,6 +308,12 @@ def tariff_catalog() -> str:
 def site_resource(site_id: str) -> str:
     """A registered site's settings."""
     return store.get_site(site_id).model_dump_json(indent=2)
+
+
+@mcp.resource("plans://{site_id}/{day}", name="stored_plan", mime_type="application/json")
+def plan_resource(site_id: str, day: str) -> str:
+    """A daily plan stored when daily_plan ran (day = YYYY-MM-DD)."""
+    return store.get_plan(site_id, day).model_dump_json(indent=2)
 
 
 @mcp.prompt()
@@ -272,6 +336,21 @@ def savings_checkup(site_id: str) -> str:
         "caveat that winter and summer differ. Present: the weekly total, the yearly estimate as a range, "
         "the two biggest drivers (e.g. off-peak grid charging, evening discharge), and one sentence on "
         "the method."
+    )
+
+
+@mcp.prompt()
+def monthly_report(site_id: str, month: str, meter_csv_path: str, language: str = "fr") -> str:
+    """Monthly savings report for a customer (month = YYYY-MM)."""
+    lang = "French" if language == "fr" else "English"
+    return (
+        f"Write the monthly savings report for site '{site_id}' for {month}, in {lang}. Call estimate_savings "
+        f"with meter_csv_path='{meter_csv_path}', start = the first day of {month} and end = its last day, "
+        "include_daily=true (ask me for the month's Tempo red and white days if the site is on Tempo). "
+        "Structure: 1) headline: euros saved versus the default setting this month; 2) a short table of "
+        "weekly totals; 3) the best day and why; 4) how much of the possible saving was captured "
+        "(capture_rate) and one concrete tip to capture more; 5) one line on the method. Plain words, no "
+        "jargon, no mention of AI or optimisation. Under 250 words."
     )
 
 

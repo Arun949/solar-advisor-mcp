@@ -31,7 +31,7 @@ def build_plan(
     """Plan for one site and day. Returns the plan and the PV source actually used."""
     pv_kw, pv_used = pv_fc.forecast_pv(site.latitude, site.longitude, site.pv, day, pv_source, cloud_factor)
     if load_csv:
-        load_kw = load_fc.last_week_load(load_fc.read_load_csv(load_csv), day)
+        load_kw, _ = load_fc.forecast_load(load_fc.read_load_csv(load_csv), day)
     else:
         load_kw = load_fc.profile_load(site.load_profile, site.daily_load_kwh, day)
     prices = tariffs.slot_prices(site.tariff_id, day, tempo_color, tempo_color_previous_day)
