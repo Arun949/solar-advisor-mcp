@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 import pandas as pd
@@ -23,6 +24,8 @@ def _conn() -> sqlite3.Connection:
     conn.execute("CREATE TABLE IF NOT EXISTS sites (site_id TEXT PRIMARY KEY, data TEXT NOT NULL)")
     conn.execute("CREATE TABLE IF NOT EXISTS plans (site_id TEXT, day TEXT, data TEXT NOT NULL, "
                  "PRIMARY KEY (site_id, day))")
+    conn.execute("CREATE TABLE IF NOT EXISTS pv_forecasts (site_id TEXT, day TEXT, issued_at TEXT, source TEXT, "
+                 "kwh REAL, slots TEXT NOT NULL, PRIMARY KEY (site_id, day, issued_at))")
     conn.execute("CREATE TABLE IF NOT EXISTS spot_prices (ts_utc TEXT PRIMARY KEY, eur_mwh REAL NOT NULL)")
     conn.execute("CREATE TABLE IF NOT EXISTS tempo_colors (day TEXT PRIMARY KEY, color TEXT NOT NULL)")
     return conn
@@ -103,3 +106,21 @@ def get_spot_prices(first: pd.Timestamp, last: pd.Timestamp) -> pd.Series:
         return pd.Series(dtype=float, index=pd.DatetimeIndex([], tz="Europe/Paris"))
     idx = pd.to_datetime([r[0] for r in rows]).tz_localize("UTC").tz_convert("Europe/Paris")
     return pd.Series([r[1] for r in rows], index=idx, dtype=float)
+
+
+def save_pv_forecast(site_id: str, day: date, source: str, kw: pd.Series, issued_at: datetime) -> None:
+    """Keep a weather-based PV forecast (kW per slot) to score it against measured PV later."""
+    with _conn() as conn:
+        conn.execute("INSERT OR REPLACE INTO pv_forecasts VALUES (?, ?, ?, ?, ?, ?)",
+                     (site_id, day.isoformat(), issued_at.isoformat(timespec="seconds"), source,
+                      round(float(kw.sum() * 0.25), 3), json.dumps([round(float(v), 4) for v in kw])))
+
+
+def list_pv_forecasts(site_id: str, start: date, end: date) -> list[dict]:
+    """Stored PV forecasts for days in [start, end], oldest issue first."""
+    with _conn() as conn:
+        rows = conn.execute("SELECT day, issued_at, source, kwh, slots FROM pv_forecasts "
+                            "WHERE site_id = ? AND day BETWEEN ? AND ? ORDER BY day, issued_at",
+                            (site_id, start.isoformat(), end.isoformat())).fetchall()
+    return [{"day": date.fromisoformat(r[0]), "issued_at": datetime.fromisoformat(r[1]), "source": r[2],
+             "kwh": r[3], "slot_kw": json.loads(r[4])} for r in rows]
