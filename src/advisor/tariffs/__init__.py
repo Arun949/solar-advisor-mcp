@@ -72,6 +72,50 @@ def resolve_tempo(
     return day_c, prev_c, "; ".join(parts + notes)
 
 
+def is_spot(tariff_id: str) -> bool:
+    return get(tariff_id)["kind"] == "spot"
+
+
+def resolve_spot(day: date) -> tuple[pd.Series, str]:
+    """Day-ahead EUR/MWh for `day` and a note. If the day is not available (no token, not
+    published yet), the most recent cached day of the past week stands in and the note says so.
+    Raises ValueError when there is nothing to fall back on."""
+    from advisor import store
+    from advisor.sources import entsoe
+
+    try:
+        return entsoe.day_prices(day), f"day-ahead prices for {day.isoformat()} ({entsoe.SOURCE})"
+    except entsoe.SpotUnavailable as exc:
+        reason = str(exc)
+    for back in range(1, 8):
+        proxy = day - timedelta(days=back)
+        idx = day_slots(proxy)
+        cached = store.get_spot_prices(idx[0], idx[-1]).reindex(idx)
+        if not cached.isna().any():
+            target = day_slots(day)
+            # Same clock time on the proxy day (DST days: nearest slot).
+            by_clock = {ts.strftime("%H:%M"): v for ts, v in cached.items()}
+            values = [by_clock.get(ts.strftime("%H:%M"), float(cached.mean())) for ts in target]
+            return pd.Series(values, index=target), (
+                f"{reason}. Using the prices of {proxy.isoformat()} as an estimate.")
+    raise ValueError(f"{reason}. No recent prices cached to estimate from.")
+
+
+def price_day(
+    tariff_id: str,
+    day: date,
+    tempo_color: TempoColor | None = None,
+    tempo_color_previous_day: TempoColor | None = None,
+) -> tuple[pd.DataFrame, TempoColor | None, str]:
+    """Prices for a site's tariff on a day, fetching what the tariff needs (Tempo colour or
+    day-ahead prices). Returns (slot prices, Tempo colour used or None, note)."""
+    if is_spot(tariff_id):
+        spot, note = resolve_spot(day)
+        return slot_prices(tariff_id, day, spot_eur_mwh=spot), None, note
+    color, prev, note = resolve_tempo(tariff_id, day, tempo_color, tempo_color_previous_day)
+    return slot_prices(tariff_id, day, color, prev), (color if is_tempo(tariff_id) else None), note
+
+
 def _hhmm(s: str) -> time:
     h, m = s.split(":")
     return time(int(h), int(m))
@@ -94,8 +138,11 @@ def slot_prices(
     day: date,
     tempo_color: TempoColor = "blue",
     tempo_color_previous_day: TempoColor | None = None,
+    spot_eur_mwh: pd.Series | None = None,
 ) -> pd.DataFrame:
     """Import price per 15-min slot for a local day.
+
+    Spot-indexed tariffs need `spot_eur_mwh` (EUR/MWh per slot of the day, see `price_day`).
 
     Returns a frame indexed by slot start with columns `price` (EUR/kWh) and `period`
     (e.g. "HP", "HC", "HP red"). For Tempo, slots before 06:00 belong to the previous
@@ -105,6 +152,12 @@ def slot_prices(
     idx = day_slots(day)
     prices, periods = [], []
     kind = t["kind"]
+    if kind == "spot":
+        if spot_eur_mwh is None:
+            raise ValueError(f"Tariff '{tariff_id}' follows the day-ahead price: spot prices are needed")
+        spot = spot_eur_mwh.reindex(idx).to_numpy()
+        price = spot / 1000 * t.get("spot_factor", 1.0) + t.get("adder_eur_kwh", 0.0)
+        return pd.DataFrame({"price": price, "period": ["spot"] * len(idx)}, index=idx)
     for ts in idx:
         lt = ts.time()
         if kind == "base":
@@ -129,7 +182,7 @@ def summarize_periods(prices: pd.DataFrame) -> list[dict]:
     """Collapse consecutive slots with the same period into readable windows."""
     out: list[dict] = []
     for ts, row in prices.iterrows():
-        if out and out[-1]["period"] == row["period"]:
+        if out and out[-1]["period"] == row["period"] and out[-1]["price_eur_kwh"] == round(float(row["price"]), 4):
             out[-1]["end"] = (ts + pd.Timedelta(minutes=15)).strftime("%H:%M")
         else:
             out.append({

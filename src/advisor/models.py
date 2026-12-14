@@ -154,3 +154,16 @@ class TempoColors(BaseModel):
     colors: dict[str, str] = Field(description="YYYY-MM-DD -> blue, white, red or unknown")
     counts: dict[str, int]
     note: str = ""
+
+
+class SpotPrices(BaseModel):
+    day: date
+    source: str
+    mean_eur_mwh: float
+    min_eur_mwh: float
+    max_eur_mwh: float
+    cheapest_hours: list[str]
+    dearest_hours: list[str]
+    negative_slots: int = Field(description="15-min slots with a negative price")
+    hourly_avg_eur_mwh: dict[str, float]
+    slot_eur_mwh: list[float] = Field(description="EUR/MWh per 15-min slot from 00:00 local time")
