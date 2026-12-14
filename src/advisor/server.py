@@ -201,11 +201,12 @@ def optimize_battery_schedule(
     s0 = battery_capacity_kwh * initial_soc_pct / 100
     plan = opt.optimize(pv_kw, load_kw, price_import_eur_kwh, p_exp, battery, subscribed_kw, s0)
     base = opt.default_rule(pv_kw, load_kw, price_import_eur_kwh, p_exp, battery, s0)
-    cost_default = base.cost_eur + opt.end_soc_adjustment(base, s0, price_import_eur_kwh, battery)
+    cost_plan = plan.cost_eur + opt.refill_cost(plan.soc_kwh[-1], s0, price_import_eur_kwh, battery)
+    cost_default = base.cost_eur + opt.refill_cost(base.soc_kwh[-1], s0, price_import_eur_kwh, battery)
     return ScheduleResult(
-        cost_with_plan_eur=round(plan.cost_eur, 2),
+        cost_with_plan_eur=round(cost_plan, 2),
         cost_default_rule_eur=round(cost_default, 2),
-        savings_vs_default_eur=round(cost_default - plan.cost_eur, 2),
+        savings_vs_default_eur=round(cost_default - cost_plan, 2),
         charge_kw=[round(float(x), 3) for x in plan.charge_kw],
         discharge_kw=[round(float(x), 3) for x in plan.discharge_kw],
         soc_kwh=[round(float(x), 3) for x in plan.soc_kwh],

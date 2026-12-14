@@ -8,12 +8,11 @@ Advice only: nothing here controls equipment.
 
 ```
 Battery plan for Atelier Dupont (demo), 2026-12-16 (red Tempo day, demo data)
-- 04:15–06:00: charge from the grid (cheap hours) (21.1 kWh)
-- 06:00–09:30: use the battery (34.2 kWh)
+- 03:45–06:00: charge from the grid (cheap hours) (21.1 kWh)
+- 06:00–10:00: use the battery (34.2 kWh)
 - 12:00–13:00: charge from solar (2.5 kWh)
 - 13:00–14:15: use the battery (2.2 kWh)
-- 22:15–24:00: charge from the grid (cheap hours) (16.9 kWh)
-Estimated cost: €54.03 vs €73.04 with the default inverter setting, saving €19.01.
+Estimated cost: €53.73 vs €73.04 with the default inverter setting, saving €19.31.
 ```
 
 ## Tools
@@ -88,8 +87,8 @@ Tariff YAML ──► price per slot    ─┘           ▲
 - **PV:** Open-Meteo 15-min global tilted irradiance and temperature → kWp × irradiance/1000 × performance ratio × temperature derate. If Open-Meteo is unreachable, a pvlib clear-sky estimate scaled by `cloud_factor` is used, and the output says so.
 - **Load:** a typical weekday profile (`workshop`, `shop`, `office`, `cold_storage`, `farm`) scaled to the site's daily kWh, or "same weekday last week" from a CSV with columns `timestamp,load_kw`.
 - **Tariffs:** YAML files in `src/advisor/tariffs/catalog/`. The prices there are **approximate examples with an as-of date**: replace them with the customer's contract. A Tempo day runs 06:00 to 06:00, so slots before 06:00 use the previous day's colour.
-- **Optimiser:** minimises import cost − export revenue + a penalty above subscribed power + a small battery wear cost. Constraints: power balance, state of charge with charge/discharge efficiency, power limits, optional "no grid charging", no battery export, and the battery ends the day at least as full as it started.
-- **Savings:** compared with the default self-consumption rule (store solar surplus, discharge when load exceeds solar) on the same forecasts. If the default rule ends the day emptier, refilling it is charged at the day's cheapest price, which keeps the estimate conservative.
+- **Optimiser:** minimises import cost − export revenue + a penalty above subscribed power + a small battery wear cost − the value of energy left at the end of the day. Constraints: power balance, state of charge with charge/discharge efficiency, power limits, optional "no grid charging", no battery export.
+- **Savings:** compared with the default self-consumption rule (store solar surplus, discharge when load exceeds solar) on the same forecasts. Both are compared at equal end-of-day charge: energy drawn from the battery is charged at the day's cheapest refill price.
 
 ## Measuring savings (M2)
 
@@ -107,10 +106,13 @@ Example on 4 weeks of synthetic data for a 36 kWp / 40 kWh workshop (`examples/s
 
 | Tariff | Default rule | Plan followed | Perfect | Plan saves |
 | --- | --- | --- | --- | --- |
-| HP/HC (22:00-06:00) | €435.65 | €433.29 | €412.80 | €2.36 (10% of possible) |
-| Tempo (4 red, 3 white days) | €629.51 | €585.87 | €554.12 | €43.64 (58% of possible) |
+| HP/HC (22:00-06:00) | €435.65 | €415.09 | €412.80 | €20.56 (90% of possible) |
+| Tempo, all blue but 1 white day | €347.41 | €337.61 | €335.86 | €9.80 (85% of possible) |
+| Tempo (4 red, 3 white days) | €629.51 | €555.86 | €554.12 | €73.65 (98% of possible) |
 
-The lesson for sales: on plain HP/HC the default setting is already close to the best, so the money is on Tempo (red days), large peak/off-peak spreads, and sites near their subscribed power.
+The lesson for sales: red Tempo days are where a plan pays most; on calm weeks the gain is a few euros.
+
+The optimiser credits energy left in the battery at the end of the day at its refill cost (cheapest price × round-trip efficiency) instead of forcing the battery to end as full as it started. The hard rule made a battery full of free weekend solar buy that energy back from the grid by Monday night (about €4 lost every Monday).
 
 Load forecasting uses scikit-learn's `HistGradientBoostingRegressor` (no system libraries needed on macOS) with features known the evening before: clock slot, weekday, French public holidays, and the same slot 7, 14, 21 and 28 days earlier. It is kept only if its error (WAPE) on the last 14 days beats the baseline.
 

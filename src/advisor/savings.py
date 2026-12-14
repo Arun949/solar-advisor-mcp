@@ -165,7 +165,8 @@ def estimate(
 
     # Perfect knowledge: one optimisation over the whole period, so it can also shift energy between days.
     pv_all, load_all, price_all, exp_all = (np.concatenate([x[i] for x in series]) for i in range(4))
-    perfect = optimize.optimize(pv_all, load_all, price_all, exp_all, site.battery, site.subscribed_kva, s0)
+    perfect = optimize.optimize(pv_all, load_all, price_all, exp_all, site.battery, site.subscribed_kva, s0,
+                                end_at_least_start=True)
     pos = 0
     for row, (pv, _, price_d, exp_d) in zip(rows, series, strict=True):
         sl = slice(pos, pos + len(pv))
