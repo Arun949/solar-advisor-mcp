@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, time
+from datetime import date, time, timedelta
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -31,6 +31,45 @@ def get(tariff_id: str) -> dict:
         return catalog()[tariff_id]
     except KeyError:
         raise ValueError(f"Unknown tariff '{tariff_id}'. Known: {', '.join(catalog())}") from None
+
+
+def is_tempo(tariff_id: str) -> bool:
+    return get(tariff_id)["kind"] == "tempo"
+
+
+def resolve_tempo(
+    tariff_id: str,
+    day: date,
+    color: TempoColor | None = None,
+    color_previous_day: TempoColor | None = None,
+) -> tuple[TempoColor, TempoColor, str]:
+    """The Tempo colours to price `day` with: (day colour, previous day colour, note).
+
+    Colours passed in win. Missing ones are looked up (RTE via Jour Tempo, cached). If a colour
+    is still unknown (not published yet or offline), blue is assumed and the note says so.
+    For non-Tempo tariffs this returns ("blue", "blue", "").
+    """
+    if not is_tempo(tariff_id):
+        return "blue", "blue", ""
+    from advisor.sources import tempo  # local import: the store is only needed for Tempo
+
+    prev_day = day - timedelta(days=1)
+    need = [d for d, c in ((day, color), (prev_day, color_previous_day)) if c is None]
+    found, notes = tempo.colors_for(need) if need else ({}, [])
+    day_c = color or found.get(day)
+    prev_c = color_previous_day or found.get(prev_day)
+    parts = []
+    if color is None and day_c:
+        parts.append(f"{day.isoformat()} is {day_c} ({tempo.SOURCE})")
+    if day_c is None:
+        parts.append(f"colour for {day.isoformat()} not published yet, assumed blue "
+                     "(RTE publishes it around 11:00 the day before)")
+        day_c = "blue"
+    if prev_c is None:
+        prev_c = day_c if color_previous_day is None and color is not None else "blue"
+        if color is None:
+            parts.append(f"colour for {prev_day.isoformat()} unknown, assumed {prev_c} before 06:00")
+    return day_c, prev_c, "; ".join(parts + notes)
 
 
 def _hhmm(s: str) -> time:

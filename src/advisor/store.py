@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+from datetime import date
 from pathlib import Path
 
 from advisor.models import DailyPlan, Site
@@ -20,6 +21,7 @@ def _conn() -> sqlite3.Connection:
     conn.execute("CREATE TABLE IF NOT EXISTS sites (site_id TEXT PRIMARY KEY, data TEXT NOT NULL)")
     conn.execute("CREATE TABLE IF NOT EXISTS plans (site_id TEXT, day TEXT, data TEXT NOT NULL, "
                  "PRIMARY KEY (site_id, day))")
+    conn.execute("CREATE TABLE IF NOT EXISTS tempo_colors (day TEXT PRIMARY KEY, color TEXT NOT NULL)")
     return conn
 
 
@@ -61,3 +63,19 @@ def list_plans(site_id: str, start: str, end: str) -> list[DailyPlan]:
         rows = conn.execute("SELECT data FROM plans WHERE site_id = ? AND day BETWEEN ? AND ? ORDER BY day",
                             (site_id, start, end)).fetchall()
     return [DailyPlan.model_validate_json(r[0]) for r in rows]
+
+
+def save_tempo_colors(colors: dict[date, str]) -> None:
+    with _conn() as conn:
+        conn.executemany("INSERT OR REPLACE INTO tempo_colors VALUES (?, ?)",
+                         [(d.isoformat(), c) for d, c in colors.items()])
+
+
+def get_tempo_colors(days: list[date]) -> dict[date, str]:
+    if not days:
+        return {}
+    with _conn() as conn:
+        rows = conn.execute("SELECT day, color FROM tempo_colors WHERE day BETWEEN ? AND ?",
+                            (min(days).isoformat(), max(days).isoformat())).fetchall()
+    wanted = set(days)
+    return {d: c for d, c in ((date.fromisoformat(r[0]), r[1]) for r in rows) if d in wanted}

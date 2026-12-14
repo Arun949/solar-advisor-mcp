@@ -30,12 +30,14 @@ from advisor.models import (
     ScheduleResult,
     Site,
     TariffDay,
+    TempoColors,
 )
+from advisor.sources import tempo as tempo_src
 
 mcp = MCPServer(
     name="solar-advisor",
     title="Solar + battery advisor",
-    version="0.2.0",
+    version="0.3.0",
     instructions=(
         "Advises French small businesses that own solar panels and a battery. Register a site once, "
         "then call daily_plan for tomorrow's charge/discharge plan and its savings versus the "
@@ -145,26 +147,52 @@ def get_pv_forecast(
 
 
 @mcp.tool()
+def get_tempo_colors(start: str = "today", end: str = "tomorrow") -> TempoColors:
+    """EDF Tempo day colours (blue / white / red) from RTE, for a range of days (YYYY-MM-DD,
+    'today' or 'tomorrow', inclusive, at most 400 days).
+
+    Tomorrow's colour is published around 11:00 Paris time; before that it is listed as unknown.
+    Data since 2014-09-01. Source: RTE, via Jour Tempo (cached locally).
+    """
+    s, e = _parse_day(start), _parse_day(end)
+    if e < s:
+        raise ValueError("end is before start")
+    if (e - s).days > 400:
+        raise ValueError("Ask for at most 400 days at a time")
+    days = [s + timedelta(days=i) for i in range((e - s).days + 1)]
+    found, notes = tempo_src.colors_for(days)
+    counts = {c: sum(1 for v in found.values() if v == c) for c in ("blue", "white", "red")}
+    return TempoColors(
+        start=s, end=e, source=tempo_src.SOURCE,
+        colors={d.isoformat(): found.get(d, "unknown") for d in days},
+        counts=counts, note="; ".join(notes),
+    )
+
+
+@mcp.tool()
 def get_tariff(
     tariff_id: str,
     day: str = "tomorrow",
-    tempo_color: tariffs.TempoColor = "blue",
+    tempo_color: tariffs.TempoColor | None = None,
     tempo_color_previous_day: tariffs.TempoColor | None = None,
 ) -> TariffDay:
     """Import price windows for a tariff on a given day (EUR/kWh), e.g. HP/HC hours or Tempo colours.
 
-    For Tempo, pass the day's colour (published by RTE the evening before); hours before 06:00
-    use the previous day's colour.
+    For Tempo, the day's colour is looked up from RTE automatically (pass tempo_color to
+    override); hours before 06:00 use the previous day's colour.
     """
     d = _parse_day(day)
     t = tariffs.get(tariff_id)
-    prices = tariffs.slot_prices(tariff_id, d, tempo_color, tempo_color_previous_day)
+    color, prev, note = tariffs.resolve_tempo(tariff_id, d, tempo_color, tempo_color_previous_day)
+    prices = tariffs.slot_prices(tariff_id, d, color, prev)
     return TariffDay(
         tariff_id=tariff_id,
         name=t["name"],
         day=d,
         as_of=str(t["as_of"]),
         source=t["source"],
+        tempo_color=color if tariffs.is_tempo(tariff_id) else None,
+        note=note,
         windows=[PriceWindow(**w) for w in tariffs.summarize_periods(prices)],
     )
 
@@ -217,7 +245,7 @@ def optimize_battery_schedule(
 def daily_plan(
     site_id: str,
     day: str = "tomorrow",
-    tempo_color: tariffs.TempoColor = "blue",
+    tempo_color: tariffs.TempoColor | None = None,
     tempo_color_previous_day: tariffs.TempoColor | None = None,
     initial_soc_pct: float = 50,
     pv_source: Literal["open-meteo", "clearsky"] = "open-meteo",
@@ -232,7 +260,8 @@ def daily_plan(
     columns timestamp,load_kw) and the site's tariff, then optimises. The plan is stored for the
     monthly report. The
     savings compare with the inverter's default self-consumption setting. Set include_slots for
-    the full 15-min detail.
+    the full 15-min detail. For Tempo sites the day's colour is fetched from RTE (override with
+    tempo_color); if it is not published yet, blue is assumed and tariff_note says so.
     """
     site = store.get_site(site_id)
     plan, _ = planner.build_plan(
@@ -285,15 +314,27 @@ def estimate_savings(
     meter_csv_path needs columns timestamp, load_kw, pv_kw (15-min or hourly). Each day is replayed
     three ways: default rule, a plan made the evening before and then followed, and the perfect-
     knowledge optimum (upper bound). capture_rate = plan savings / perfect savings. For Tempo sites,
-    list the red and white days of the period (others count as blue).
+    the real colours are fetched from RTE; or list the red and white days yourself (others blue).
     """
     site = store.get_site(site_id)
+    s, e = date.fromisoformat(start), date.fromisoformat(end)
+    red = [date.fromisoformat(x) for x in tempo_red_days or []]
+    white = [date.fromisoformat(x) for x in tempo_white_days or []]
+    colors_note = ""
+    if tariffs.is_tempo(site.tariff_id) and tempo_red_days is None and tempo_white_days is None:
+        days = [s - timedelta(days=1) + timedelta(days=i) for i in range((e - s).days + 2)]
+        found, notes = tempo_src.colors_for(days)
+        red = [d for d, c in found.items() if c == "red"]
+        white = [d for d, c in found.items() if c == "white"]
+        unknown = sum(1 for d in days[1:] if d not in found)
+        colors_note = f"Tempo colours from {tempo_src.SOURCE}: {len(red)} red, {len(white)} white"
+        if unknown:
+            colors_note += f"; {unknown} day(s) unknown, counted as blue"
+        colors_note = "; ".join([colors_note, *notes])
     report = savings.estimate(
-        site, load_fc.read_meter_csv(meter_csv_path), date.fromisoformat(start), date.fromisoformat(end),
-        [date.fromisoformat(x) for x in tempo_red_days or []],
-        [date.fromisoformat(x) for x in tempo_white_days or []],
-        initial_soc_pct,
+        site, load_fc.read_meter_csv(meter_csv_path), s, e, red, white, initial_soc_pct,
     )
+    report.tariff_note = colors_note
     if not include_daily:
         report.daily = []
     return report
@@ -347,7 +388,7 @@ def monthly_report(site_id: str, month: str, meter_csv_path: str, language: str 
     return (
         f"Write the monthly savings report for site '{site_id}' for {month}, in {lang}. Call estimate_savings "
         f"with meter_csv_path='{meter_csv_path}', start = the first day of {month} and end = its last day, "
-        "include_daily=true (ask me for the month's Tempo red and white days if the site is on Tempo). "
+        "include_daily=true (Tempo colours are fetched automatically). "
         "Structure: 1) headline: euros saved versus the default setting this month; 2) a short table of "
         "weekly totals; 3) the best day and why; 4) how much of the possible saving was captured "
         "(capture_rate) and one concrete tip to capture more; 5) one line on the method. Plain words, no "

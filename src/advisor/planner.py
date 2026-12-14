@@ -21,7 +21,7 @@ def build_plan(
     day: date,
     pv_source: Literal["open-meteo", "clearsky"] = "open-meteo",
     cloud_factor: float = 1.0,
-    tempo_color: tariffs.TempoColor = "blue",
+    tempo_color: tariffs.TempoColor | None = None,
     tempo_color_previous_day: tariffs.TempoColor | None = None,
     initial_soc_pct: float = 50.0,
     load_csv: str | None = None,
@@ -34,7 +34,9 @@ def build_plan(
         load_kw, _ = load_fc.forecast_load(load_fc.read_load_csv(load_csv), day)
     else:
         load_kw = load_fc.profile_load(site.load_profile, site.daily_load_kwh, day)
-    prices = tariffs.slot_prices(site.tariff_id, day, tempo_color, tempo_color_previous_day)
+    color, color_prev, tariff_note = tariffs.resolve_tempo(
+        site.tariff_id, day, tempo_color, tempo_color_previous_day)
+    prices = tariffs.slot_prices(site.tariff_id, day, color, color_prev)
 
     pv, ld, p_imp = pv_kw.to_numpy(), load_kw.to_numpy(), prices["price"].to_numpy()
     p_exp = np.full(len(pv), site.export_price_eur_kwh)
@@ -49,6 +51,10 @@ def build_plan(
 
     blocks = report.blocks(prices.index, plan.charge_kw, plan.discharge_kw, pv, ld)
     summary = report.summary_text(site.name, day.isoformat(), blocks, cost_plan, cost_default, language)
+    is_tempo = tariffs.is_tempo(site.tariff_id)
+    if is_tempo:
+        fr = {"blue": "bleu", "white": "blanc", "red": "rouge"}
+        summary = (f"Jour Tempo {fr[color]}. " if language == "fr" else f"Tempo {color} day. ") + summary
 
     slots = None
     if include_slots:
@@ -68,6 +74,8 @@ def build_plan(
         day=day,
         tariff_id=site.tariff_id,
         pv_source=pv_used,
+        tempo_color=color if is_tempo else None,
+        tariff_note=tariff_note,
         cost_with_plan_eur=round(cost_plan, 2),
         cost_default_rule_eur=round(cost_default, 2),
         cost_no_battery_eur=round(cost_none, 2),
