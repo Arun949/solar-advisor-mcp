@@ -1,0 +1,12 @@
+id: edf_hphc_midday
+name: Peak / off-peak (HP/HC), split off-peak 02:00-07:00 and 13:00-16:00
+kind: hphc
+currency: EUR
+unit: EUR/kWh incl. taxes
+as_of: "2026-02-01"
+source: "Example of the newer split off-peak hours (part of off-peak moved to midday). Same prices as edf_hphc_night. Check the customer's actual hours."
+peak_price: 0.2065
+offpeak_price: 0.1579
+offpeak_windows:
+  - ["02:00", "07:00"]
+  - ["13:00", "16:00"]

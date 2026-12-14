@@ -1,0 +1,11 @@
+id: edf_hphc_night
+name: Peak / off-peak (HP/HC), off-peak 22:00-06:00
+kind: hphc
+currency: EUR
+unit: EUR/kWh incl. taxes
+as_of: "2026-02-01"
+source: "Approximate regulated-tariff level (Tarif Bleu HP/HC). Off-peak hours vary by meter: copy them from the customer's bill."
+peak_price: 0.2065
+offpeak_price: 0.1579
+offpeak_windows:
+  - ["22:00", "06:00"]

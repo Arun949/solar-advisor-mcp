@@ -1,0 +1,36 @@
+[project]
+name = "solar-advisor-mcp"
+version = "0.1.0"
+description = "MCP server that turns PV forecasts, load forecasts and French tariffs into a daily battery charge/discharge plan."
+readme = "README.md"
+requires-python = ">=3.11,<3.15"
+dependencies = [
+    "mcp>=2.3,<3",
+    "pvlib>=0.11",
+    "pandas>=2.2",
+    "pulp>=4.3,<5",
+    "highspy>=1.7",
+    "httpx>=0.27",
+    "pydantic>=2.7",
+    "pyyaml>=6",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[project.scripts]
+solar-advisor-mcp = "advisor.server:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/advisor"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 110

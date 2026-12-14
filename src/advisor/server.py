@@ -1,0 +1,291 @@
+"""MCP server: the advice-mode MVP exposed as tools, resources and prompts.
+
+Run locally over stdio:   solar-advisor-mcp
+Run over HTTP:            solar-advisor-mcp --http --port 8000
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+from datetime import date, datetime, timedelta
+from typing import Literal
+
+from mcp.server.mcpserver import MCPServer
+
+from advisor import optimize as opt
+from advisor import planner, store, tariffs
+from advisor.forecast import pv as pv_fc
+from advisor.models import (
+    TZ,
+    Battery,
+    DailyPlan,
+    LoadProfile,
+    PriceWindow,
+    PVForecast,
+    PVSystem,
+    ScheduleResult,
+    Site,
+    TariffDay,
+)
+
+mcp = MCPServer(
+    name="solar-advisor",
+    title="Solar + battery advisor",
+    version="0.1.0",
+    instructions=(
+        "Advises French small businesses that own solar panels and a battery. Register a site once, "
+        "then call daily_plan for tomorrow's charge/discharge plan and its savings versus the "
+        "inverter's default setting. Prices are in EUR, power in kW, energy in kWh, times in "
+        "Europe/Paris, 15-minute slots. Advice only: nothing here controls equipment."
+    ),
+)
+
+
+def _parse_day(day: str | None) -> date:
+    """'tomorrow' (default), 'today', or YYYY-MM-DD, in Europe/Paris."""
+    today = datetime.now(TZ).date()
+    if day in (None, "", "tomorrow"):
+        return today + timedelta(days=1)
+    if day == "today":
+        return today
+    return date.fromisoformat(day)
+
+
+def _slug(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "site"
+
+
+@mcp.tool()
+def register_site(
+    name: str,
+    latitude: float,
+    longitude: float,
+    pv_peak_kw: float,
+    battery_capacity_kwh: float,
+    battery_max_charge_kw: float,
+    battery_max_discharge_kw: float,
+    subscribed_kva: float,
+    daily_load_kwh: float,
+    tariff_id: str = "edf_hphc_night",
+    load_profile: LoadProfile = "workshop",
+    pv_tilt_deg: float = 30,
+    pv_azimuth_deg: float = 180,
+    battery_round_trip_efficiency: float = 0.90,
+    battery_min_soc_pct: float = 10,
+    battery_allows_grid_charging: bool = True,
+    export_price_eur_kwh: float = 0.0,
+    site_id: str | None = None,
+) -> Site:
+    """Save a business site: location, PV system, battery, grid subscription and tariff.
+
+    pv_azimuth_deg is a compass bearing (180 = south). tariff_id comes from the tariffs://catalog
+    resource. daily_load_kwh is a typical weekday's consumption (from the electricity bill).
+    Registering again with the same site_id updates the site.
+    """
+    tariffs.get(tariff_id)  # fail early on an unknown tariff
+    site = Site(
+        site_id=site_id or _slug(name),
+        name=name,
+        latitude=latitude,
+        longitude=longitude,
+        pv=PVSystem(peak_kw=pv_peak_kw, tilt_deg=pv_tilt_deg, azimuth_deg=pv_azimuth_deg),
+        battery=Battery(
+            capacity_kwh=battery_capacity_kwh,
+            max_charge_kw=battery_max_charge_kw,
+            max_discharge_kw=battery_max_discharge_kw,
+            round_trip_efficiency=battery_round_trip_efficiency,
+            min_soc_pct=battery_min_soc_pct,
+            allow_grid_charging=battery_allows_grid_charging,
+        ),
+        subscribed_kva=subscribed_kva,
+        tariff_id=tariff_id,
+        export_price_eur_kwh=export_price_eur_kwh,
+        load_profile=load_profile,
+        daily_load_kwh=daily_load_kwh,
+    )
+    store.save_site(site)
+    return site
+
+
+@mcp.tool()
+def list_sites() -> list[Site]:
+    """All registered sites."""
+    return store.list_sites()
+
+
+@mcp.tool()
+def get_pv_forecast(
+    site_id: str,
+    day: str = "tomorrow",
+    source: Literal["open-meteo", "clearsky"] = "open-meteo",
+    cloud_factor: float = 1.0,
+) -> PVForecast:
+    """Solar production forecast for a site, in kW per 15-min slot, plus the day's total kWh.
+
+    source='open-meteo' uses the weather forecast; 'clearsky' is an offline cloudless estimate
+    scaled by cloud_factor (0-1). Falls back to clearsky if Open-Meteo is unreachable.
+    """
+    site = store.get_site(site_id)
+    d = _parse_day(day)
+    kw, used = pv_fc.forecast_pv(site.latitude, site.longitude, site.pv, d, source, cloud_factor)
+    hourly = kw.groupby(kw.index.hour).mean()
+    return PVForecast(
+        site_id=site_id,
+        day=d,
+        source=used,
+        total_kwh=round(float(kw.sum() * 0.25), 1),
+        peak_kw=round(float(kw.max()), 2),
+        hourly_avg_kw={f"{h:02d}:00": round(float(v), 2) for h, v in hourly.items()},
+        slot_kw=[round(float(v), 3) for v in kw],
+    )
+
+
+@mcp.tool()
+def get_tariff(
+    tariff_id: str,
+    day: str = "tomorrow",
+    tempo_color: tariffs.TempoColor = "blue",
+    tempo_color_previous_day: tariffs.TempoColor | None = None,
+) -> TariffDay:
+    """Import price windows for a tariff on a given day (EUR/kWh), e.g. HP/HC hours or Tempo colours.
+
+    For Tempo, pass the day's colour (published by RTE the evening before); hours before 06:00
+    use the previous day's colour.
+    """
+    d = _parse_day(day)
+    t = tariffs.get(tariff_id)
+    prices = tariffs.slot_prices(tariff_id, d, tempo_color, tempo_color_previous_day)
+    return TariffDay(
+        tariff_id=tariff_id,
+        name=t["name"],
+        day=d,
+        as_of=str(t["as_of"]),
+        source=t["source"],
+        windows=[PriceWindow(**w) for w in tariffs.summarize_periods(prices)],
+    )
+
+
+@mcp.tool()
+def optimize_battery_schedule(
+    pv_kw: list[float],
+    load_kw: list[float],
+    price_import_eur_kwh: list[float],
+    battery_capacity_kwh: float,
+    battery_max_charge_kw: float,
+    battery_max_discharge_kw: float,
+    subscribed_kw: float,
+    price_export_eur_kwh: list[float] | None = None,
+    initial_soc_pct: float = 50,
+    battery_round_trip_efficiency: float = 0.90,
+    battery_min_soc_pct: float = 10,
+    battery_allows_grid_charging: bool = True,
+) -> ScheduleResult:
+    """Cheapest battery schedule for raw 15-min arrays (all lists the same length, kW and EUR/kWh).
+
+    Use this to test what-if scenarios without a registered site. Returns charge/discharge
+    per slot, the end-of-slot state of charge, and the cost vs the default inverter rule.
+    """
+    n = len(pv_kw)
+    if not (len(load_kw) == len(price_import_eur_kwh) == n):
+        raise ValueError("pv_kw, load_kw and price_import_eur_kwh must have the same length")
+    p_exp = price_export_eur_kwh or [0.0] * n
+    battery = Battery(
+        capacity_kwh=battery_capacity_kwh, max_charge_kw=battery_max_charge_kw,
+        max_discharge_kw=battery_max_discharge_kw, round_trip_efficiency=battery_round_trip_efficiency,
+        min_soc_pct=battery_min_soc_pct, allow_grid_charging=battery_allows_grid_charging,
+    )
+    s0 = battery_capacity_kwh * initial_soc_pct / 100
+    plan = opt.optimize(pv_kw, load_kw, price_import_eur_kwh, p_exp, battery, subscribed_kw, s0)
+    base = opt.default_rule(pv_kw, load_kw, price_import_eur_kwh, p_exp, battery, s0)
+    cost_default = base.cost_eur + opt.end_soc_adjustment(base, s0, price_import_eur_kwh, battery)
+    return ScheduleResult(
+        cost_with_plan_eur=round(plan.cost_eur, 2),
+        cost_default_rule_eur=round(cost_default, 2),
+        savings_vs_default_eur=round(cost_default - plan.cost_eur, 2),
+        charge_kw=[round(float(x), 3) for x in plan.charge_kw],
+        discharge_kw=[round(float(x), 3) for x in plan.discharge_kw],
+        soc_kwh=[round(float(x), 3) for x in plan.soc_kwh],
+    )
+
+
+@mcp.tool()
+def daily_plan(
+    site_id: str,
+    day: str = "tomorrow",
+    tempo_color: tariffs.TempoColor = "blue",
+    tempo_color_previous_day: tariffs.TempoColor | None = None,
+    initial_soc_pct: float = 50,
+    pv_source: Literal["open-meteo", "clearsky"] = "open-meteo",
+    cloud_factor: float = 1.0,
+    load_csv_path: str | None = None,
+    language: Literal["en", "fr"] = "en",
+    include_slots: bool = False,
+) -> DailyPlan:
+    """Tomorrow's battery plan for a site: when to charge and discharge, and the money it saves.
+
+    Combines the PV forecast, a load forecast (typical profile, or same weekday last week from
+    load_csv_path with columns timestamp,load_kw) and the site's tariff, then optimises. The
+    savings compare with the inverter's default self-consumption setting. Set include_slots for
+    the full 15-min detail.
+    """
+    site = store.get_site(site_id)
+    plan, _ = planner.build_plan(
+        site, _parse_day(day), pv_source=pv_source, cloud_factor=cloud_factor,
+        tempo_color=tempo_color, tempo_color_previous_day=tempo_color_previous_day,
+        initial_soc_pct=initial_soc_pct, load_csv=load_csv_path, language=language,
+        include_slots=include_slots,
+    )
+    return plan
+
+
+@mcp.resource("tariffs://catalog", name="tariff_catalog", mime_type="application/json")
+def tariff_catalog() -> str:
+    """Tariffs the server knows, with their prices, hours, source and as-of date."""
+    return json.dumps(tariffs.catalog(), indent=2, default=str)
+
+
+@mcp.resource("sites://{site_id}", name="site", mime_type="application/json")
+def site_resource(site_id: str) -> str:
+    """A registered site's settings."""
+    return store.get_site(site_id).model_dump_json(indent=2)
+
+
+@mcp.prompt()
+def explain_plan(site_id: str, language: str = "fr") -> str:
+    """Write tomorrow's plan as a short message for the site manager."""
+    return (
+        f"Call daily_plan for site '{site_id}' with language='{language}'. Then write a message of at most "
+        f"6 lines for the site manager, in {'French' if language == 'fr' else 'English'}: what to do with the "
+        "battery and heavy equipment tomorrow, and the euros it saves versus the default setting. Plain "
+        "words, no jargon, no mention of AI or optimisation."
+    )
+
+
+@mcp.prompt()
+def savings_checkup(site_id: str) -> str:
+    """Estimate what a site's current battery setting leaves on the table over a week."""
+    return (
+        f"For site '{site_id}', call daily_plan for each of the next 7 days (use pv_source='clearsky' if "
+        "Open-Meteo is unavailable). Sum savings_vs_default_eur, then extrapolate to a year with a clear "
+        "caveat that winter and summer differ. Present: the weekly total, the yearly estimate as a range, "
+        "the two biggest drivers (e.g. off-peak grid charging, evening discharge), and one sentence on "
+        "the method."
+    )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Solar + battery advisor MCP server")
+    parser.add_argument("--http", action="store_true", help="Serve over Streamable HTTP instead of stdio")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8000)
+    args = parser.parse_args()
+    if args.http:
+        mcp.run("streamable-http", host=args.host, port=args.port)
+    else:
+        mcp.run()
+
+
+if __name__ == "__main__":
+    main()

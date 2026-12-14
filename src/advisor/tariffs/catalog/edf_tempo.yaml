@@ -1,0 +1,13 @@
+id: edf_tempo
+name: Tempo (blue / white / red days), off-peak 22:00-06:00
+kind: tempo
+currency: EUR
+unit: EUR/kWh incl. taxes
+as_of: "2026-02-01"
+source: "Approximate Tarif Bleu Tempo level. A Tempo day runs 06:00 to 06:00 the next day. Colours are published by RTE the day before."
+offpeak_windows:
+  - ["22:00", "06:00"]
+prices:
+  blue:  {peak: 0.1612, offpeak: 0.1325}
+  white: {peak: 0.1871, offpeak: 0.1499}
+  red:   {peak: 0.7060, offpeak: 0.1575}
