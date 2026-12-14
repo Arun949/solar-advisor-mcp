@@ -167,3 +167,25 @@ class SpotPrices(BaseModel):
     negative_slots: int = Field(description="15-min slots with a negative price")
     hourly_avg_eur_mwh: dict[str, float]
     slot_eur_mwh: list[float] = Field(description="EUR/MWh per 15-min slot from 00:00 local time")
+
+
+class ConnectResult(BaseModel):
+    site_id: str
+    solaredge_site: dict
+    connected: bool
+    note: str = ""
+
+
+class SyncResult(BaseModel):
+    site_id: str
+    start: date
+    end: date
+    synced_slots: int
+    pv_kwh: float = 0.0
+    load_kwh: float | None = None
+    note: str = ""
+
+
+class UploadResult(BaseModel):
+    path: str = Field(description="Pass this as meter_csv_path or load_csv_path")
+    rows: int

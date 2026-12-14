@@ -25,6 +25,7 @@ def build_plan(
     tempo_color_previous_day: tariffs.TempoColor | None = None,
     initial_soc_pct: float = 50.0,
     load_csv: str | None = None,
+    load_history=None,
     language: Literal["en", "fr"] = "en",
     include_slots: bool = False,
 ) -> tuple[DailyPlan, str]:
@@ -33,6 +34,8 @@ def build_plan(
     pv_fc.record(site.site_id, day, pv_kw, pv_used)
     if load_csv:
         load_kw, _ = load_fc.forecast_load(load_fc.read_load_csv(load_csv), day)
+    elif load_history is not None:  # measured load synced from the inverter
+        load_kw, _ = load_fc.forecast_load(load_history, day)
     else:
         load_kw = load_fc.profile_load(site.load_profile, site.daily_load_kwh, day)
     prices, color, tariff_note = tariffs.price_day(site.tariff_id, day, tempo_color, tempo_color_previous_day)

@@ -7,6 +7,7 @@ Run over HTTP:            solar-advisor-mcp --http --port 8000
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 import re
@@ -16,6 +17,7 @@ from pathlib import Path
 from typing import Literal
 
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
@@ -27,6 +29,7 @@ from advisor.forecast import pv_score
 from advisor.models import (
     TZ,
     Battery,
+    ConnectResult,
     DailyPlan,
     LoadForecast,
     LoadProfile,
@@ -36,10 +39,13 @@ from advisor.models import (
     ScheduleResult,
     Site,
     SpotPrices,
+    SyncResult,
     TariffDay,
     TempoColors,
+    UploadResult,
 )
 from advisor.sources import entsoe as entsoe_src
+from advisor.sources import solaredge as solaredge_src
 from advisor.sources import tempo as tempo_src
 
 try:
@@ -70,6 +76,23 @@ def _parse_day(day: str | None) -> date:
     return date.fromisoformat(day)
 
 
+def tool():
+    """`mcp.tool()`, but a ValueError reaches the model as a readable error.
+
+    The SDK hides the message of any exception other than ToolError ("Error executing tool"),
+    and our tools use ValueError for every expected problem (unknown site, missing data...).
+    """
+    def deco(fn):
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            try:
+                return fn(*args, **kwargs)
+            except ValueError as exc:
+                raise ToolError(str(exc)) from None
+        return mcp.tool()(wrapper)
+    return deco
+
+
 @mcp.custom_route("/healthz", methods=["GET"], include_in_schema=False)
 async def healthz(_: Request) -> JSONResponse:
     """Open health check for hosting (HTTP mode only)."""
@@ -93,11 +116,33 @@ def _csv_path(path: str) -> str:
     return str(resolved)
 
 
+MIN_SYNCED_LOAD_DAYS = 21
+
+
+def _meter_history(site_id: str, meter_csv_path: str | None):
+    """Measured data from a CSV, or else what sync_measurements stored for the site."""
+    if meter_csv_path:
+        return load_fc.read_meter_csv(_csv_path(meter_csv_path))
+    df = store.get_measurements(site_id)
+    if df.empty:
+        raise ValueError("No measured data: pass meter_csv_path, or connect the inverter "
+                         "(connect_solaredge) and run sync_measurements first")
+    return df
+
+
+def _synced_load(site_id: str):
+    """Synced measured load if there are enough days to learn from, else None."""
+    load = store.get_measurements(site_id)["load_kw"].dropna()
+    if load.empty or len(set(load.index.date)) < MIN_SYNCED_LOAD_DAYS:
+        return None
+    return load
+
+
 def _slug(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "site"
 
 
-@mcp.tool()
+@tool()
 def register_site(
     name: str,
     latitude: float,
@@ -149,13 +194,13 @@ def register_site(
     return site
 
 
-@mcp.tool()
+@tool()
 def list_sites() -> list[Site]:
     """All registered sites."""
     return store.list_sites()
 
 
-@mcp.tool()
+@tool()
 def get_pv_forecast(
     site_id: str,
     day: str = "tomorrow",
@@ -184,7 +229,7 @@ def get_pv_forecast(
     )
 
 
-@mcp.tool()
+@tool()
 def get_tempo_colors(start: str = "today", end: str = "tomorrow") -> TempoColors:
     """EDF Tempo day colours (blue / white / red) from RTE, for a range of days (YYYY-MM-DD,
     'today' or 'tomorrow', inclusive, at most 400 days).
@@ -207,7 +252,7 @@ def get_tempo_colors(start: str = "today", end: str = "tomorrow") -> TempoColors
     )
 
 
-@mcp.tool()
+@tool()
 def get_spot_prices(day: str = "tomorrow") -> SpotPrices:
     """French day-ahead (spot) electricity prices for a day, per 15-min slot, in EUR/MWh.
 
@@ -232,7 +277,7 @@ def get_spot_prices(day: str = "tomorrow") -> SpotPrices:
     )
 
 
-@mcp.tool()
+@tool()
 def get_tariff(
     tariff_id: str,
     day: str = "tomorrow",
@@ -259,7 +304,7 @@ def get_tariff(
     )
 
 
-@mcp.tool()
+@tool()
 def optimize_battery_schedule(
     pv_kw: list[float],
     load_kw: list[float],
@@ -303,7 +348,7 @@ def optimize_battery_schedule(
     )
 
 
-@mcp.tool()
+@tool()
 def daily_plan(
     site_id: str,
     day: str = "tomorrow",
@@ -318,8 +363,8 @@ def daily_plan(
 ) -> DailyPlan:
     """Tomorrow's battery plan for a site: when to charge and discharge, and the money it saves.
 
-    Combines the PV forecast, a load forecast (typical profile, or learned from load_csv_path with
-    columns timestamp,load_kw) and the site's tariff, then optimises. The plan is stored for the
+    Combines the PV forecast, a load forecast (learned from load_csv_path with columns
+    timestamp,load_kw, or from 3+ weeks of synced inverter data, else the typical profile) and the site's tariff, then optimises. The plan is stored for the
     monthly report. The
     savings compare with the inverter's default self-consumption setting. Set include_slots for
     the full 15-min detail. For Tempo sites the day's colour is fetched from RTE (override with
@@ -329,25 +374,30 @@ def daily_plan(
     plan, _ = planner.build_plan(
         site, _parse_day(day), pv_source=pv_source, cloud_factor=cloud_factor,
         tempo_color=tempo_color, tempo_color_previous_day=tempo_color_previous_day,
-        initial_soc_pct=initial_soc_pct, load_csv=_csv_path(load_csv_path) if load_csv_path else None, language=language,
+        initial_soc_pct=initial_soc_pct, load_csv=_csv_path(load_csv_path) if load_csv_path else None,
+        load_history=None if load_csv_path else _synced_load(site_id), language=language,
         include_slots=include_slots,
     )
     store.save_plan(plan)
     return plan
 
 
-@mcp.tool()
+@tool()
 def get_load_forecast(site_id: str, day: str = "tomorrow", load_csv_path: str | None = None) -> LoadForecast:
     """Consumption forecast for a site in kW per 15-min slot.
 
     With load_csv_path (columns timestamp,load_kw; ideally 6+ weeks), a gradient-boosting model is
     backtested against "same weekday last week" on the last 14 days and the better one is used; the
-    errors (WAPE, lower is better) are returned. Without it, the site's typical profile is used.
+    errors (WAPE, lower is better) are returned. Without it, 3+ weeks of synced inverter data are
+    used if present, else the site's typical profile.
     """
     site = store.get_site(site_id)
     d = _parse_day(day)
+    synced = None if load_csv_path else _synced_load(site_id)
     if load_csv_path:
         kw, report = load_fc.forecast_load(load_fc.read_load_csv(_csv_path(load_csv_path)), d)
+    elif synced is not None:
+        kw, report = load_fc.forecast_load(synced, d)
     else:
         kw = load_fc.profile_load(site.load_profile, site.daily_load_kwh, d)
         report = {"method": "profile", "reason": f"no history given; '{site.load_profile}' profile scaled to "
@@ -360,12 +410,12 @@ def get_load_forecast(site_id: str, day: str = "tomorrow", load_csv_path: str | 
     )
 
 
-@mcp.tool()
+@tool()
 def estimate_savings(
     site_id: str,
-    meter_csv_path: str,
     start: str,
     end: str,
+    meter_csv_path: str | None = None,
     tempo_red_days: list[str] | None = None,
     tempo_white_days: list[str] | None = None,
     initial_soc_pct: float = 50,
@@ -373,7 +423,8 @@ def estimate_savings(
 ) -> savings.SavingsReport:
     """Savings on measured data for a period (YYYY-MM-DD, inclusive), versus the inverter's default rule.
 
-    meter_csv_path needs columns timestamp, load_kw, pv_kw (15-min or hourly). Each day is replayed
+    meter_csv_path needs columns timestamp, load_kw, pv_kw (15-min or hourly); leave it out to use
+    the data synced from the inverter (sync_measurements). Each day is replayed
     three ways: default rule, a plan made the evening before and then followed, and the perfect-
     knowledge optimum (upper bound). capture_rate = plan savings / perfect savings. For Tempo sites,
     the real colours are fetched from RTE; or list the red and white days yourself (others blue).
@@ -401,7 +452,7 @@ def estimate_savings(
             raise ValueError(str(exc)) from None
         colors_note = f"Day-ahead prices from {entsoe_src.SOURCE}"
     report = savings.estimate(
-        site, load_fc.read_meter_csv(_csv_path(meter_csv_path)), s, e, red, white, initial_soc_pct, spot,
+        site, _meter_history(site_id, meter_csv_path), s, e, red, white, initial_soc_pct, spot,
     )
     report.tariff_note = colors_note
     if not include_daily:
@@ -409,34 +460,93 @@ def estimate_savings(
     return report
 
 
-@mcp.tool()
+@tool()
 def score_pv_forecasts(
     site_id: str,
-    meter_csv_path: str,
     start: str,
     end: str,
+    meter_csv_path: str | None = None,
     day_ahead_only: bool = True,
     include_daily: bool = False,
 ) -> pv_score.PVScoreReport:
     """How good were the stored PV forecasts? Compares them with measured PV (YYYY-MM-DD, inclusive).
 
-    meter_csv_path needs columns timestamp, pv_kw (load_kw too, as for estimate_savings). Uses the
+    meter_csv_path needs columns timestamp, pv_kw (load_kw too); leave it out to use synced inverter
+    data. Uses the
     last forecast issued before each day began. Reports energy bias, error in % of peak power, and
     skill against "same as yesterday". A steady bias usually means the site's PV settings are off.
     """
     site = store.get_site(site_id)
-    report = pv_score.score(site, load_fc.read_meter_csv(_csv_path(meter_csv_path)), date.fromisoformat(start),
+    report = pv_score.score(site, _meter_history(site_id, meter_csv_path), date.fromisoformat(start),
                             date.fromisoformat(end), day_ahead_only)
     if not include_daily:
         report.daily = []
     return report
 
 
+@tool()
+def connect_solaredge(site_id: str, solaredge_site_id: str, api_key: str) -> ConnectResult:
+    """Link a registered site to its SolarEdge monitoring account (read-only), so measured PV and
+    consumption can be synced instead of sending CSV files.
+
+    The owner or installer creates the API key in the SolarEdge portal (Admin > Site Access >
+    API Access). The key is checked, stored on the server and never shown again.
+    """
+    site = store.get_site(site_id)
+    try:
+        details = solaredge_src.site_details(solaredge_site_id, api_key)
+    except solaredge_src.SolarEdgeError as exc:
+        raise ValueError(str(exc)) from None
+    store.save_credentials(site_id, "solaredge", solaredge_site_id, api_key)
+    note = ""
+    if details.get("peak_kw") and abs(details["peak_kw"] - site.pv.peak_kw) > 0.1 * site.pv.peak_kw:
+        note = (f"SolarEdge says {details['peak_kw']} kWp but the site is registered with "
+                f"{site.pv.peak_kw} kWp: re-register it with the right size.")
+    return ConnectResult(site_id=site_id, solaredge_site=details, connected=True, note=note)
+
+
+@tool()
+def sync_measurements(site_id: str, start: str | None = None, end: str = "yesterday") -> SyncResult:
+    """Download measured 15-min PV and consumption from the site's inverter (SolarEdge) and keep it.
+
+    start defaults to the day after the last synced day (or 28 days back the first time); end
+    defaults to yesterday. Synced data is then used automatically by estimate_savings,
+    score_pv_forecasts and the load forecast. SolarEdge allows 300 requests a day; one request
+    covers 28 days.
+    """
+    store.get_site(site_id)
+    se_id, key = store.get_credentials(site_id, "solaredge")
+    today = datetime.now(TZ).date()
+    e = today - timedelta(days=1) if end in ("", "yesterday") else _parse_day(end)
+    if start:
+        s = _parse_day(start)
+    else:
+        have = store.get_measurements(site_id)
+        s = (have.index[-1].date() + timedelta(days=1)) if len(have) else e - timedelta(days=27)
+    if s > e:
+        return SyncResult(site_id=site_id, start=s, end=e, synced_slots=0, note="Already up to date")
+    if (e - s).days > 400:
+        raise ValueError("Sync at most 400 days at a time")
+    try:
+        df = solaredge_src.fetch_power(se_id, key, s, e)
+    except solaredge_src.SolarEdgeError as exc:
+        raise ValueError(str(exc)) from None
+    n = store.save_measurements(site_id, df) if len(df) else 0
+    has_load = "load_kw" in df and df["load_kw"].notna().any()
+    return SyncResult(
+        site_id=site_id, start=s, end=e, synced_slots=n,
+        pv_kwh=round(float(df["pv_kw"].sum() * 0.25), 1) if "pv_kw" in df else 0.0,
+        load_kwh=round(float(df["load_kw"].sum() * 0.25), 1) if has_load else None,
+        note="" if has_load else ("No consumption data: the site has no consumption meter on SolarEdge, "
+                                  "so savings need a load CSV from the utility meter (Linky)."),
+    )
+
+
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 
 
-@mcp.tool()
-def upload_csv(site_id: str, name: str, csv_text: str) -> dict:
+@tool()
+def upload_csv(site_id: str, name: str, csv_text: str) -> UploadResult:
     """Save a CSV (meter or load history) on the server for a site, and return the path to pass as
     meter_csv_path or load_csv_path. Use this with the hosted server, which cannot read your disk.
 
@@ -454,7 +564,7 @@ def upload_csv(site_id: str, name: str, csv_text: str) -> dict:
     path = folder / f"{_slug(name)}.csv"
     path.write_text(csv_text)
     rows = csv_text.strip().count("\n")
-    return {"path": f"{_slug(site_id)}/{path.name}", "rows": rows}
+    return UploadResult(path=f"{_slug(site_id)}/{path.name}", rows=rows)
 
 
 @mcp.resource("tariffs://catalog", name="tariff_catalog", mime_type="application/json")
@@ -499,12 +609,15 @@ def savings_checkup(site_id: str) -> str:
 
 
 @mcp.prompt()
-def monthly_report(site_id: str, month: str, meter_csv_path: str, language: str = "fr") -> str:
-    """Monthly savings report for a customer (month = YYYY-MM)."""
+def monthly_report(site_id: str, month: str, meter_csv_path: str = "", language: str = "fr") -> str:
+    """Monthly savings report for a customer (month = YYYY-MM). Leave meter_csv_path empty for a
+    site connected to its inverter."""
     lang = "French" if language == "fr" else "English"
+    data = (f"with meter_csv_path='{meter_csv_path}'" if meter_csv_path else
+            "without meter_csv_path (first call sync_measurements for the site so the month is complete)")
     return (
         f"Write the monthly savings report for site '{site_id}' for {month}, in {lang}. Call estimate_savings "
-        f"with meter_csv_path='{meter_csv_path}', start = the first day of {month} and end = its last day, "
+        f"{data}, start = the first day of {month} and end = its last day, "
         "include_daily=true (Tempo colours are fetched automatically). "
         "Structure: 1) headline: euros saved versus the default setting this month; 2) a short table of "
         "weekly totals; 3) the best day and why; 4) how much of the possible saving was captured "

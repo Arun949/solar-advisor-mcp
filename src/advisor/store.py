@@ -26,6 +26,10 @@ def _conn() -> sqlite3.Connection:
                  "PRIMARY KEY (site_id, day))")
     conn.execute("CREATE TABLE IF NOT EXISTS pv_forecasts (site_id TEXT, day TEXT, issued_at TEXT, source TEXT, "
                  "kwh REAL, slots TEXT NOT NULL, PRIMARY KEY (site_id, day, issued_at))")
+    conn.execute("CREATE TABLE IF NOT EXISTS credentials (site_id TEXT, vendor TEXT, external_id TEXT, "
+                 "secret TEXT, PRIMARY KEY (site_id, vendor))")
+    conn.execute("CREATE TABLE IF NOT EXISTS measurements (site_id TEXT, ts_utc TEXT, pv_kw REAL, load_kw REAL, "
+                 "PRIMARY KEY (site_id, ts_utc))")
     conn.execute("CREATE TABLE IF NOT EXISTS spot_prices (ts_utc TEXT PRIMARY KEY, eur_mwh REAL NOT NULL)")
     conn.execute("CREATE TABLE IF NOT EXISTS tempo_colors (day TEXT PRIMARY KEY, color TEXT NOT NULL)")
     return conn
@@ -124,3 +128,44 @@ def list_pv_forecasts(site_id: str, start: date, end: date) -> list[dict]:
                             (site_id, start.isoformat(), end.isoformat())).fetchall()
     return [{"day": date.fromisoformat(r[0]), "issued_at": datetime.fromisoformat(r[1]), "source": r[2],
              "kwh": r[3], "slot_kw": json.loads(r[4])} for r in rows]
+
+
+def save_credentials(site_id: str, vendor: str, external_id: str, secret: str) -> None:
+    """Monitoring-API credentials for a site. Never returned by any tool or resource."""
+    with _conn() as conn:
+        conn.execute("INSERT OR REPLACE INTO credentials VALUES (?, ?, ?, ?)", (site_id, vendor, external_id, secret))
+
+
+def get_credentials(site_id: str, vendor: str) -> tuple[str, str]:
+    with _conn() as conn:
+        row = conn.execute("SELECT external_id, secret FROM credentials WHERE site_id = ? AND vendor = ?",
+                           (site_id, vendor)).fetchone()
+    if row is None:
+        raise ValueError(f"Site '{site_id}' is not connected to {vendor} yet")
+    return row[0], row[1]
+
+
+def save_measurements(site_id: str, df: pd.DataFrame) -> int:
+    """Measured 15-min pv_kw / load_kw (tz-aware index). Re-syncing a slot replaces it."""
+    utc = df.tz_convert("UTC")
+    pv = utc["pv_kw"] if "pv_kw" in utc else pd.Series(index=utc.index, dtype=float)
+    ld = utc["load_kw"] if "load_kw" in utc else pd.Series(index=utc.index, dtype=float)
+
+    def num(v: float) -> float | None:
+        return None if pd.isna(v) else float(v)
+
+    rows = [(site_id, t.strftime("%Y-%m-%dT%H:%M"), num(pv[t]), num(ld[t])) for t in utc.index]
+    with _conn() as conn:
+        conn.executemany("INSERT OR REPLACE INTO measurements VALUES (?, ?, ?, ?)", rows)
+    return len(rows)
+
+
+def get_measurements(site_id: str) -> pd.DataFrame:
+    """All measured data for a site: columns load_kw, pv_kw, Europe/Paris 15-min index."""
+    with _conn() as conn:
+        rows = conn.execute("SELECT ts_utc, load_kw, pv_kw FROM measurements WHERE site_id = ? ORDER BY ts_utc",
+                            (site_id,)).fetchall()
+    if not rows:
+        return pd.DataFrame(columns=["load_kw", "pv_kw"], index=pd.DatetimeIndex([], tz="Europe/Paris"))
+    idx = pd.to_datetime([r[0] for r in rows]).tz_localize("UTC").tz_convert("Europe/Paris")
+    return pd.DataFrame({"load_kw": [r[1] for r in rows], "pv_kw": [r[2] for r in rows]}, index=idx, dtype=float)
