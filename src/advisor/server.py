@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import functools
+import hmac
 import json
 import os
 import re
@@ -16,13 +17,14 @@ from importlib import metadata
 from pathlib import Path
 from typing import Literal
 
+import anyio
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
+from advisor import notify, planner, savings, store, tariffs
 from advisor import optimize as opt
-from advisor import planner, savings, store, tariffs
 from advisor.forecast import load as load_fc
 from advisor.forecast import pv as pv_fc
 from advisor.forecast import pv_score
@@ -31,6 +33,7 @@ from advisor.models import (
     Battery,
     ConnectResult,
     DailyPlan,
+    EmailPreview,
     LoadForecast,
     LoadProfile,
     PriceWindow,
@@ -99,6 +102,18 @@ async def healthz(_: Request) -> JSONResponse:
     return JSONResponse({"status": "ok", "version": VERSION})
 
 
+@mcp.custom_route("/admin/nightly", methods=["POST"], include_in_schema=False)
+async def admin_nightly(request: Request) -> JSONResponse:
+    """Run the nightly plan emails (hosted mode). Needs SOLAR_ADVISOR_ADMIN_TOKEN as bearer token."""
+    admin = os.environ.get("SOLAR_ADVISOR_ADMIN_TOKEN", "").encode()
+    scheme, _, given = request.headers.get("authorization", "").encode().partition(b" ")
+    if not admin or scheme.lower() != b"bearer" or not hmac.compare_digest(given.strip(), admin):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    day = request.query_params.get("day")
+    results = await anyio.to_thread.run_sync(lambda: notify.nightly(_parse_day(day) if day else None))
+    return JSONResponse({"results": [r.model_dump(mode="json") for r in results]})
+
+
 def _data_dir() -> Path:
     return Path(os.environ.get("SOLAR_ADVISOR_DATA_DIR", store.db_path().parent / "uploads"))
 
@@ -116,9 +131,6 @@ def _csv_path(path: str) -> str:
     return str(resolved)
 
 
-MIN_SYNCED_LOAD_DAYS = 21
-
-
 def _meter_history(site_id: str, meter_csv_path: str | None):
     """Measured data from a CSV, or else what sync_measurements stored for the site."""
     if meter_csv_path:
@@ -128,14 +140,6 @@ def _meter_history(site_id: str, meter_csv_path: str | None):
         raise ValueError("No measured data: pass meter_csv_path, or connect the inverter "
                          "(connect_solaredge) and run sync_measurements first")
     return df
-
-
-def _synced_load(site_id: str):
-    """Synced measured load if there are enough days to learn from, else None."""
-    load = store.get_measurements(site_id)["load_kw"].dropna()
-    if load.empty or len(set(load.index.date)) < MIN_SYNCED_LOAD_DAYS:
-        return None
-    return load
 
 
 def _slug(name: str) -> str:
@@ -162,12 +166,15 @@ def register_site(
     battery_allows_grid_charging: bool = True,
     export_price_eur_kwh: float = 0.0,
     site_id: str | None = None,
+    contact_email: str | None = None,
+    language: Literal["fr", "en"] = "fr",
 ) -> Site:
     """Save a business site: location, PV system, battery, grid subscription and tariff.
 
     pv_azimuth_deg is a compass bearing (180 = south). tariff_id comes from the tariffs://catalog
     resource. daily_load_kwh is a typical weekday's consumption (from the electricity bill).
-    Registering again with the same site_id updates the site.
+    Registering again with the same site_id updates the site. contact_email receives the nightly
+    plan email (in `language`).
     """
     tariffs.get(tariff_id)  # fail early on an unknown tariff
     site = Site(
@@ -189,6 +196,8 @@ def register_site(
         export_price_eur_kwh=export_price_eur_kwh,
         load_profile=load_profile,
         daily_load_kwh=daily_load_kwh,
+        contact_email=contact_email or None,
+        language=language,
     )
     store.save_site(site)
     return site
@@ -375,7 +384,7 @@ def daily_plan(
         site, _parse_day(day), pv_source=pv_source, cloud_factor=cloud_factor,
         tempo_color=tempo_color, tempo_color_previous_day=tempo_color_previous_day,
         initial_soc_pct=initial_soc_pct, load_csv=_csv_path(load_csv_path) if load_csv_path else None,
-        load_history=None if load_csv_path else _synced_load(site_id), language=language,
+        load_history=None if load_csv_path else planner.synced_load(site_id), language=language,
         include_slots=include_slots,
     )
     store.save_plan(plan)
@@ -393,7 +402,7 @@ def get_load_forecast(site_id: str, day: str = "tomorrow", load_csv_path: str | 
     """
     site = store.get_site(site_id)
     d = _parse_day(day)
-    synced = None if load_csv_path else _synced_load(site_id)
+    synced = None if load_csv_path else planner.synced_load(site_id)
     if load_csv_path:
         kw, report = load_fc.forecast_load(load_fc.read_load_csv(_csv_path(load_csv_path)), d)
     elif synced is not None:
@@ -542,6 +551,18 @@ def sync_measurements(site_id: str, start: str | None = None, end: str = "yester
     )
 
 
+@tool()
+def preview_plan_email(site_id: str, day: str = "tomorrow") -> EmailPreview:
+    """Show the nightly email a site would get for a day (subject and text), without sending it.
+    Uses the site's language and contact_email; the plan uses synced inverter load if available."""
+    site = store.get_site(site_id)
+    plan, _ = planner.build_plan(site, _parse_day(day), load_history=planner.synced_load(site_id),
+                                 language=site.language)
+    msg = notify.render(plan, site)
+    return EmailPreview(to=site.contact_email, subject=str(msg["Subject"]),
+                        text=msg.get_body(("plain",)).get_content())
+
+
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 
 
@@ -631,9 +652,15 @@ def main() -> None:
     parser.add_argument("--http", action="store_true", help="Serve over Streamable HTTP instead of stdio")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8000")))
+    parser.add_argument("--nightly", action="store_true",
+                        help="Plan tomorrow for every site with a contact email, send the emails, and exit")
     parser.add_argument("--no-auth", action="store_true",
                         help="Allow HTTP without SOLAR_ADVISOR_TOKENS on a non-local address (not recommended)")
     args = parser.parse_args()
+    if args.nightly:
+        for r in notify.nightly():
+            print(r.model_dump_json())
+        return
     if not args.http:
         mcp.run()
         return

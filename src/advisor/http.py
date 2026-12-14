@@ -21,7 +21,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 
 Scope = MutableMapping[str, Any]
 ASGIApp = Callable[[Scope, Callable, Callable], Awaitable[None]]
-OPEN_PATHS = {"/healthz"}
+OPEN_PATHS = {"/healthz", "/admin/nightly"}  # /admin checks its own admin token
 
 
 def tokens_from_env() -> list[str]:

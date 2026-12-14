@@ -15,6 +15,18 @@ from advisor.forecast import load as load_fc
 from advisor.forecast import pv as pv_fc
 from advisor.models import SLOT_HOURS, DailyPlan, Site, SlotPlan
 
+MIN_SYNCED_LOAD_DAYS = 21
+
+
+def synced_load(site_id: str):
+    """Load measured by the inverter (sync_measurements) if there are 3+ weeks to learn from."""
+    from advisor import store
+
+    load = store.get_measurements(site_id)["load_kw"].dropna()
+    if load.empty or len(set(load.index.date)) < MIN_SYNCED_LOAD_DAYS:
+        return None
+    return load
+
 
 def build_plan(
     site: Site,

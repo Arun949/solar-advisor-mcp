@@ -58,6 +58,8 @@ class Site(BaseModel):
     export_price_eur_kwh: float = Field(0.0, ge=0, description="Price paid for surplus sent to the grid")
     load_profile: LoadProfile = "workshop"
     daily_load_kwh: float = Field(gt=0, description="Typical weekday consumption in kWh")
+    contact_email: str | None = Field(None, description="Where the nightly plan email goes")
+    language: Literal["fr", "en"] = Field("fr", description="Language of emails and plans for this site")
 
 
 class SlotPlan(BaseModel):
@@ -189,3 +191,9 @@ class SyncResult(BaseModel):
 class UploadResult(BaseModel):
     path: str = Field(description="Pass this as meter_csv_path or load_csv_path")
     rows: int
+
+
+class EmailPreview(BaseModel):
+    to: str | None
+    subject: str
+    text: str
