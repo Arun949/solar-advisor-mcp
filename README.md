@@ -32,7 +32,7 @@ Resources: `tariffs://catalog`, `sites://{site_id}`, `plans://{site_id}/{day}`. 
 
 ## Install and run
 
-Requires Python 3.11 to 3.14 (3.13 recommended; the repo pins it in `.python-version`) and [uv](https://docs.astral.sh/uv/).
+Requires Python 3.12 to 3.14 (3.13 recommended; the repo pins it in `.python-version`) and [uv](https://docs.astral.sh/uv/).
 
 ```bash
 uv venv && source .venv/bin/activate
@@ -67,6 +67,25 @@ claude mcp add solar-advisor -- /ABSOLUTE/PATH/solar-advisor-mcp/.venv/bin/solar
 ```
 
 Then ask: *"Register a workshop in La Roche-sur-Yon with 36 kWp, a 40 kWh battery, 36 kVA, Tempo, 180 kWh a day, and give me tomorrow's plan if it's a red day."*
+
+### Docker (HTTP)
+
+```bash
+docker run -p 8000:8000 -v advisor-data:/data ghcr.io/arun949/solar-advisor-mcp:latest   # after the first release
+```
+
+The server listens on `http://localhost:8000/mcp`. It has no authentication yet: keep it on localhost or behind an authenticating proxy.
+
+## CI/CD and security
+
+| Workflow | Runs on | Does |
+| --- | --- | --- |
+| `ci.yml` | push to main, every PR | Ruff; tests on Python 3.12–3.13 (Linux) and 3.13 (macOS); MCP server smoke test; wheel + Docker build; container serves MCP over HTTP |
+| `security.yml` | push to main, every PR, Mondays | CodeQL (Python + Actions), pip-audit, Bandit, gitleaks secret scan, dependency review on PRs |
+| `release.yml` | tag `vX.Y.Z` | tests, checks the tag matches `pyproject.toml`, GitHub Release with wheel + sdist and build provenance, Docker image to GHCR with SBOM |
+| Dependabot | weekly | Python packages, Actions, Docker base image |
+
+To release: bump `version` in `pyproject.toml`, merge, then `git tag v0.2.0 && git push origin v0.2.0`. See [SECURITY.md](SECURITY.md) for reporting issues.
 
 ## Configuration
 

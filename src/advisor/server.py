@@ -35,7 +35,7 @@ from advisor.models import (
 mcp = MCPServer(
     name="solar-advisor",
     title="Solar + battery advisor",
-    version="0.1.0",
+    version="0.2.0",
     instructions=(
         "Advises French small businesses that own solar panels and a battery. Register a site once, "
         "then call daily_plan for tomorrow's charge/discharge plan and its savings versus the "
