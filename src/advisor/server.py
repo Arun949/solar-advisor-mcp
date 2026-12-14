@@ -8,11 +8,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 from datetime import date, datetime, timedelta
+from importlib import metadata
+from pathlib import Path
 from typing import Literal
 
 from mcp.server.mcpserver import MCPServer
+from starlette.requests import Request
+from starlette.responses import JSONResponse
 
 from advisor import optimize as opt
 from advisor import planner, savings, store, tariffs
@@ -37,10 +42,15 @@ from advisor.models import (
 from advisor.sources import entsoe as entsoe_src
 from advisor.sources import tempo as tempo_src
 
+try:
+    VERSION = metadata.version("solar-advisor-mcp")
+except metadata.PackageNotFoundError:  # running from a source tree without install
+    VERSION = "0.0.0"
+
 mcp = MCPServer(
     name="solar-advisor",
     title="Solar + battery advisor",
-    version="0.5.0",
+    version=VERSION,
     instructions=(
         "Advises French small businesses that own solar panels and a battery. Register a site once, "
         "then call daily_plan for tomorrow's charge/discharge plan and its savings versus the "
@@ -58,6 +68,29 @@ def _parse_day(day: str | None) -> date:
     if day == "today":
         return today
     return date.fromisoformat(day)
+
+
+@mcp.custom_route("/healthz", methods=["GET"], include_in_schema=False)
+async def healthz(_: Request) -> JSONResponse:
+    """Open health check for hosting (HTTP mode only)."""
+    return JSONResponse({"status": "ok", "version": VERSION})
+
+
+def _data_dir() -> Path:
+    return Path(os.environ.get("SOLAR_ADVISOR_DATA_DIR", store.db_path().parent / "uploads"))
+
+
+def _csv_path(path: str) -> str:
+    """In hosted mode, only files under the data folder can be read (no reading the server's disk)."""
+    if os.environ.get("SOLAR_ADVISOR_RESTRICT_PATHS") != "1":
+        return path
+    base = _data_dir().resolve()
+    p = Path(path)
+    resolved = (p if p.is_absolute() else base / p).resolve()
+    if not resolved.is_relative_to(base):
+        raise ValueError("On the hosted server, CSV files must be uploaded first with upload_csv "
+                         "and referenced by the path it returns.")
+    return str(resolved)
 
 
 def _slug(name: str) -> str:
@@ -296,7 +329,7 @@ def daily_plan(
     plan, _ = planner.build_plan(
         site, _parse_day(day), pv_source=pv_source, cloud_factor=cloud_factor,
         tempo_color=tempo_color, tempo_color_previous_day=tempo_color_previous_day,
-        initial_soc_pct=initial_soc_pct, load_csv=load_csv_path, language=language,
+        initial_soc_pct=initial_soc_pct, load_csv=_csv_path(load_csv_path) if load_csv_path else None, language=language,
         include_slots=include_slots,
     )
     store.save_plan(plan)
@@ -314,7 +347,7 @@ def get_load_forecast(site_id: str, day: str = "tomorrow", load_csv_path: str | 
     site = store.get_site(site_id)
     d = _parse_day(day)
     if load_csv_path:
-        kw, report = load_fc.forecast_load(load_fc.read_load_csv(load_csv_path), d)
+        kw, report = load_fc.forecast_load(load_fc.read_load_csv(_csv_path(load_csv_path)), d)
     else:
         kw = load_fc.profile_load(site.load_profile, site.daily_load_kwh, d)
         report = {"method": "profile", "reason": f"no history given; '{site.load_profile}' profile scaled to "
@@ -368,7 +401,7 @@ def estimate_savings(
             raise ValueError(str(exc)) from None
         colors_note = f"Day-ahead prices from {entsoe_src.SOURCE}"
     report = savings.estimate(
-        site, load_fc.read_meter_csv(meter_csv_path), s, e, red, white, initial_soc_pct, spot,
+        site, load_fc.read_meter_csv(_csv_path(meter_csv_path)), s, e, red, white, initial_soc_pct, spot,
     )
     report.tariff_note = colors_note
     if not include_daily:
@@ -392,11 +425,36 @@ def score_pv_forecasts(
     skill against "same as yesterday". A steady bias usually means the site's PV settings are off.
     """
     site = store.get_site(site_id)
-    report = pv_score.score(site, load_fc.read_meter_csv(meter_csv_path), date.fromisoformat(start),
+    report = pv_score.score(site, load_fc.read_meter_csv(_csv_path(meter_csv_path)), date.fromisoformat(start),
                             date.fromisoformat(end), day_ahead_only)
     if not include_daily:
         report.daily = []
     return report
+
+
+MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+
+
+@mcp.tool()
+def upload_csv(site_id: str, name: str, csv_text: str) -> dict:
+    """Save a CSV (meter or load history) on the server for a site, and return the path to pass as
+    meter_csv_path or load_csv_path. Use this with the hosted server, which cannot read your disk.
+
+    name: a short file name such as "meter-2026-11". The text must have a header row with a
+    timestamp column (plus load_kw and/or pv_kw).
+    """
+    store.get_site(site_id)  # must exist
+    if len(csv_text.encode()) > MAX_UPLOAD_BYTES:
+        raise ValueError("CSV is larger than 20 MB: send one month at a time")
+    header = csv_text.lstrip().split("\n", 1)[0].lower()
+    if "timestamp" not in header:
+        raise ValueError("The first line must be a header with a 'timestamp' column")
+    folder = _data_dir() / _slug(site_id)
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{_slug(name)}.csv"
+    path.write_text(csv_text)
+    rows = csv_text.strip().count("\n")
+    return {"path": f"{_slug(site_id)}/{path.name}", "rows": rows}
 
 
 @mcp.resource("tariffs://catalog", name="tariff_catalog", mime_type="application/json")
@@ -459,13 +517,24 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Solar + battery advisor MCP server")
     parser.add_argument("--http", action="store_true", help="Serve over Streamable HTTP instead of stdio")
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8000")))
+    parser.add_argument("--no-auth", action="store_true",
+                        help="Allow HTTP without SOLAR_ADVISOR_TOKENS on a non-local address (not recommended)")
     args = parser.parse_args()
-    if args.http:
-        mcp.run("streamable-http", host=args.host, port=args.port)
-    else:
+    if not args.http:
         mcp.run()
+        return
 
+    import uvicorn
 
-if __name__ == "__main__":
-    main()
+    from advisor import http
+
+    tokens = http.tokens_from_env()
+    if not tokens and not http.is_loopback(args.host) and not args.no_auth:
+        parser.error("Refusing to serve on a public address without SOLAR_ADVISOR_TOKENS "
+                     "(comma-separated bearer tokens). Use --no-auth to override.")
+    if not http.is_loopback(args.host):
+        os.environ.setdefault("SOLAR_ADVISOR_RESTRICT_PATHS", "1")
+    public = [h.strip() for h in os.environ.get("SOLAR_ADVISOR_PUBLIC_HOSTS", "").split(",") if h.strip()]
+    app = http.build_app(args.host, tokens, public)
+    uvicorn.run(app, host=args.host, port=args.port, proxy_headers=True, forwarded_allow_ips="*")
