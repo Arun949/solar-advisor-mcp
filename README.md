@@ -23,6 +23,7 @@ Estimated cost: €53.73 vs €73.04 with the default inverter setting, saving �
 | `list_sites` | List saved sites |
 | `get_pv_forecast` | PV kW per 15-min slot for a day (Open-Meteo, or an offline clear-sky estimate) |
 | `get_tariff` | Price windows for a tariff on a day (HP/HC hours; for Tempo, the day's real colour is looked up) |
+| `score_pv_forecasts` | How good were past PV forecasts? Energy bias, error in % of peak, skill vs "same as yesterday" |
 | `get_spot_prices` | French day-ahead prices per 15 min (ENTSO-E), with cheapest and dearest hours |
 | `get_tempo_colors` | EDF Tempo colours (blue / white / red) for a range of days, from RTE via Jour Tempo |
 | `optimize_battery_schedule` | Optimise raw arrays (PV, load, prices): what-if scenarios without a site |
@@ -87,7 +88,7 @@ The server listens on `http://localhost:8000/mcp`. It has no authentication yet:
 | `release.yml` | tag `vX.Y.Z` | tests, checks the tag matches `pyproject.toml`, GitHub Release with wheel + sdist and build provenance, Docker image to GHCR with SBOM |
 | Dependabot | weekly | Python packages, Actions, Docker base image |
 
-To release: bump `version` in `pyproject.toml`, merge, then `git tag v0.4.0 && git push origin v0.4.0`. See [SECURITY.md](SECURITY.md) for reporting issues.
+To release: bump `version` in `pyproject.toml`, merge, then `git tag v0.5.0 && git push origin v0.5.0`. See [SECURITY.md](SECURITY.md) for reporting issues.
 
 ## Configuration
 
@@ -111,6 +112,7 @@ Tariff YAML ──► price per slot    ─┘           ▲
 - **PV:** Open-Meteo 15-min global tilted irradiance and temperature → kWp × irradiance/1000 × performance ratio × temperature derate. If Open-Meteo is unreachable, a pvlib clear-sky estimate scaled by `cloud_factor` is used, and the output says so.
 - **Load:** a typical weekday profile (`workshop`, `shop`, `office`, `cold_storage`, `farm`) scaled to the site's daily kWh, or "same weekday last week" from a CSV with columns `timestamp,load_kw`.
 - **Tariffs:** YAML files in `src/advisor/tariffs/catalog/`. The prices there are **approximate examples with an as-of date**: replace them with the customer's contract. A Tempo day runs 06:00 to 06:00, so slots before 06:00 use the previous day's colour.
+- **PV forecast scoring:** every Open-Meteo forecast made by `get_pv_forecast` or `daily_plan` is saved (clear-sky estimates are not). `score_pv_forecasts` takes the last forecast issued before each day began and compares it with measured PV. A steady energy bias usually means the site's kWp, tilt, azimuth or losses are wrong. Run `daily_plan` every evening to build the record.
 - **Spot prices:** tariff `spot_indexed` prices each slot as day-ahead price x `spot_factor` + `adder_eur_kwh` (example values in the catalog: set them from the customer's contract). Prices come from ENTSO-E (France, 15-min since 2025-10-01, published around 13:00 the day before) and are cached. If a day isn't published yet, the most recent cached day of the past week stands in and `tariff_note` says so.
 - **Tempo colours:** fetched from the free [Jour Tempo API](https://jourtempo.fr/api/) (data from RTE's Tempo Like Supply Contract, no key) and cached in SQLite, so a day is downloaded once. RTE publishes tomorrow's colour around 11:00; before that `daily_plan` assumes blue and says so in `tariff_note`. `estimate_savings` fetches the period's real colours unless you list red and white days yourself. Credit "RTE, via Jour Tempo" when you show colours publicly.
 - **Optimiser:** minimises import cost − export revenue + a penalty above subscribed power + a small battery wear cost − the value of energy left at the end of the day. Constraints: power balance, state of charge with charge/discharge efficiency, power limits, optional "no grid charging", no battery export.
@@ -146,5 +148,5 @@ Load forecasting uses scikit-learn's `HistGradientBoostingRegressor` (no system 
 
 - **M1 (this version):** sites, PV forecast, tariffs (Base, HP/HC, Tempo), optimiser, daily plan.
 - **M2 (done):** learned load forecast with backtest, `estimate_savings` on measured data, stored plans, monthly report prompt.
-- **M3 (in progress):** live Tempo colours (done), day-ahead spot prices (done), stored evening PV forecasts, hosted HTTP deployment.
+- **M3 (in progress):** live Tempo colours (done), day-ahead spot prices (done), stored PV forecasts with scoring (done), hosted HTTP deployment.
 - **M4 (after customer interviews):** one inverter cloud API, nightly plan email, MLflow tracking.

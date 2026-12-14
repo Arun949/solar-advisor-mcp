@@ -18,6 +18,7 @@ from advisor import optimize as opt
 from advisor import planner, savings, store, tariffs
 from advisor.forecast import load as load_fc
 from advisor.forecast import pv as pv_fc
+from advisor.forecast import pv_score
 from advisor.models import (
     TZ,
     Battery,
@@ -39,7 +40,7 @@ from advisor.sources import tempo as tempo_src
 mcp = MCPServer(
     name="solar-advisor",
     title="Solar + battery advisor",
-    version="0.4.0",
+    version="0.5.0",
     instructions=(
         "Advises French small businesses that own solar panels and a battery. Register a site once, "
         "then call daily_plan for tomorrow's charge/discharge plan and its savings versus the "
@@ -131,11 +132,13 @@ def get_pv_forecast(
     """Solar production forecast for a site, in kW per 15-min slot, plus the day's total kWh.
 
     source='open-meteo' uses the weather forecast; 'clearsky' is an offline cloudless estimate
-    scaled by cloud_factor (0-1). Falls back to clearsky if Open-Meteo is unreachable.
+    scaled by cloud_factor (0-1). Falls back to clearsky if Open-Meteo is unreachable. Weather
+    forecasts are stored so score_pv_forecasts can later compare them with measured PV.
     """
     site = store.get_site(site_id)
     d = _parse_day(day)
     kw, used = pv_fc.forecast_pv(site.latitude, site.longitude, site.pv, d, source, cloud_factor)
+    pv_fc.record(site_id, d, kw, used)
     hourly = kw.groupby(kw.index.hour).mean()
     return PVForecast(
         site_id=site_id,
@@ -368,6 +371,29 @@ def estimate_savings(
         site, load_fc.read_meter_csv(meter_csv_path), s, e, red, white, initial_soc_pct, spot,
     )
     report.tariff_note = colors_note
+    if not include_daily:
+        report.daily = []
+    return report
+
+
+@mcp.tool()
+def score_pv_forecasts(
+    site_id: str,
+    meter_csv_path: str,
+    start: str,
+    end: str,
+    day_ahead_only: bool = True,
+    include_daily: bool = False,
+) -> pv_score.PVScoreReport:
+    """How good were the stored PV forecasts? Compares them with measured PV (YYYY-MM-DD, inclusive).
+
+    meter_csv_path needs columns timestamp, pv_kw (load_kw too, as for estimate_savings). Uses the
+    last forecast issued before each day began. Reports energy bias, error in % of peak power, and
+    skill against "same as yesterday". A steady bias usually means the site's PV settings are off.
+    """
+    site = store.get_site(site_id)
+    report = pv_score.score(site, load_fc.read_meter_csv(meter_csv_path), date.fromisoformat(start),
+                            date.fromisoformat(end), day_ahead_only)
     if not include_daily:
         report.daily = []
     return report

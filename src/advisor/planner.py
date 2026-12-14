@@ -30,6 +30,7 @@ def build_plan(
 ) -> tuple[DailyPlan, str]:
     """Plan for one site and day. Returns the plan and the PV source actually used."""
     pv_kw, pv_used = pv_fc.forecast_pv(site.latitude, site.longitude, site.pv, day, pv_source, cloud_factor)
+    pv_fc.record(site.site_id, day, pv_kw, pv_used)
     if load_csv:
         load_kw, _ = load_fc.forecast_load(load_fc.read_load_csv(load_csv), day)
     else:

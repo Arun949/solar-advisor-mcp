@@ -68,3 +68,16 @@ def forecast_pv(
         weather["gti_wm2"] *= cloud_factor
     weather = weather.reindex(day_slots(day), fill_value=0.0)
     return irradiance_to_kw(weather["gti_wm2"], weather["temp_c"], pv).rename("pv_kw"), used
+
+
+def record(site_id: str, day: date, kw: pd.Series, source_used: str) -> bool:
+    """Store a forecast for later scoring, but only a real weather forecast (not clear-sky)."""
+    if source_used != "open-meteo":
+        return False
+    from datetime import datetime
+
+    from advisor import store
+    from advisor.models import TZ
+
+    store.save_pv_forecast(site_id, day, source_used, kw, datetime.now(TZ))
+    return True
