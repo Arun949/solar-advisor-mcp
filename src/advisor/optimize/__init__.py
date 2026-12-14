@@ -6,7 +6,6 @@ import math
 from dataclasses import dataclass
 
 import numpy as np
-import pandas as pd
 import pulp
 
 from advisor.models import SLOT_HOURS, Battery
@@ -66,12 +65,19 @@ def optimize(
     over_power_penalty_eur_per_kw: float = 1.0,
     degradation_eur_per_kwh: float = 0.01,
     allow_battery_export: bool = False,
+    terminal_value_eur_per_kwh: float | None = None,
+    end_at_least_start: bool = False,
 ) -> Schedule:
     """Cheapest charge/discharge schedule for one day, as a linear program solved with HiGHS.
 
     Minimises import cost - export revenue + a penalty for power above the subscription
-    + a small wear cost per kWh discharged (avoids pointless cycling). The battery must end
-    the day at least as full as it started, so savings are not borrowed from tomorrow.
+    + a small wear cost per kWh discharged (avoids pointless cycling).
+
+    Energy left in the battery at the end of the horizon is credited at `terminal_value_eur_per_kwh`
+    (default: the cheapest import price x round-trip efficiency, i.e. what it would cost to refill).
+    This replaces a hard "end as full as you started" rule, which made a battery that started full of
+    free weekend solar pay to refill itself from the grid by Monday night. Set `end_at_least_start`
+    to keep that hard rule (used for multi-day hindsight runs).
     """
     pv = np.asarray(pv_kw, dtype=float)
     load = np.asarray(load_kw, dtype=float)
@@ -97,12 +103,14 @@ def optimize(
     s = var("soc", smin, smax)
     over = var("over_power", 0)
 
+    if terminal_value_eur_per_kwh is None:
+        terminal_value_eur_per_kwh = float(p_imp.min()) * battery.round_trip_efficiency
     m += pulp.lpSum(
         (p_imp[t] * gi[t] - p_exp[t] * ge[t]) * dt
         + over_power_penalty_eur_per_kw * over[t]
         + degradation_eur_per_kwh * d[t] * dt
         for t in T
-    )
+    ) - terminal_value_eur_per_kwh * s[n - 1]
     for t in T:
         m += pv[t] + gi[t] + d[t] == load[t] + c[t] + ge[t], f"balance_{t}"
         prev = s0 if t == 0 else s[t - 1]
@@ -115,7 +123,8 @@ def optimize(
             m += d[t] <= load[t], f"no_export_{t}"
             # Solar surplus can be exported, battery energy cannot.
             m += ge[t] <= max(pv[t] - load[t], 0.0), f"export_cap_{t}"
-    m += s[n - 1] >= s0, "end_of_day_soc"
+    if end_at_least_start:
+        m += s[n - 1] >= s0, "end_soc"
 
     stats = m.solve(pulp.HiGHS(msg=False))
     if stats.status != pulp.LpSolveStatus.Optimal:
@@ -134,13 +143,10 @@ def no_battery_cost(pv_kw, load_kw, price_import, price_export) -> float:
     return bill(np.clip(-net, 0, None), np.clip(net, 0, None), price_import, price_export)
 
 
-def end_soc_adjustment(
-    schedule: Schedule, initial_soc_kwh: float, price_import: pd.Series | np.ndarray, battery: Battery
-) -> float:
-    """Cost (EUR) of refilling what the schedule drew from the battery overall, at the day's cheapest price.
-
-    Added to the default rule's cost so both schedules end the day equally charged. Using the
-    cheapest price keeps the savings estimate conservative.
-    """
-    drawn_kwh = initial_soc_kwh - float(schedule.soc_kwh[-1])
-    return max(drawn_kwh, 0.0) / battery.round_trip_efficiency * float(np.min(price_import))
+def refill_cost(final_soc_kwh: float, initial_soc_kwh: float, price_import, battery: Battery) -> float:
+    """Cost of bringing the battery back to its starting charge at the cheapest price (negative = credit)."""
+    drawn = initial_soc_kwh - final_soc_kwh
+    cheapest = float(np.min(price_import))
+    if drawn >= 0:
+        return drawn / battery.round_trip_efficiency * cheapest
+    return drawn * battery.round_trip_efficiency * cheapest

@@ -8,12 +8,11 @@ Advice only: nothing here controls equipment.
 
 ```
 Battery plan for Atelier Dupont (demo), 2026-12-16 (red Tempo day, demo data)
-- 04:15–06:00: charge from the grid (cheap hours) (21.1 kWh)
-- 06:00–09:30: use the battery (34.2 kWh)
+- 03:45–06:00: charge from the grid (cheap hours) (21.1 kWh)
+- 06:00–10:00: use the battery (34.2 kWh)
 - 12:00–13:00: charge from solar (2.5 kWh)
 - 13:00–14:15: use the battery (2.2 kWh)
-- 22:15–24:00: charge from the grid (cheap hours) (16.9 kWh)
-Estimated cost: €54.03 vs €73.04 with the default inverter setting, saving €19.01.
+Estimated cost: €53.73 vs €73.04 with the default inverter setting, saving €19.31.
 ```
 
 ## Tools
@@ -25,9 +24,11 @@ Estimated cost: €54.03 vs €73.04 with the default inverter setting, saving �
 | `get_pv_forecast` | PV kW per 15-min slot for a day (Open-Meteo, or an offline clear-sky estimate) |
 | `get_tariff` | Price windows for a tariff on a day (HP/HC hours, Tempo colour) |
 | `optimize_battery_schedule` | Optimise raw arrays (PV, load, prices): what-if scenarios without a site |
-| `daily_plan` | The full pipeline for a site: forecasts, tariff, optimiser, plain-language plan, savings |
+| `daily_plan` | The full pipeline for a site: forecasts, tariff, optimiser, plain-language plan, savings. Stores the plan |
+| `get_load_forecast` | Load kW per 15-min slot: a learned model if it beats "same weekday last week" in a backtest, else the baseline |
+| `estimate_savings` | Savings on measured data for a period: default rule vs plan followed vs perfect knowledge |
 
-Resources: `tariffs://catalog`, `sites://{site_id}`. Prompts: `explain_plan` (message for the site manager, French by default), `savings_checkup` (a week of plans extrapolated to a yearly estimate).
+Resources: `tariffs://catalog`, `sites://{site_id}`, `plans://{site_id}/{day}`. Prompts: `explain_plan` (message for the site manager, French by default), `savings_checkup` (a week of plans extrapolated to a yearly estimate), `monthly_report` (the customer's monthly savings report).
 
 ## Install and run
 
@@ -38,6 +39,7 @@ uv venv && source .venv/bin/activate
 uv pip install -e ".[dev]"
 pytest                      # unit + end-to-end tool tests, all offline
 python examples/demo.py     # offline demo (clear-sky PV)
+python examples/make_sample_data.py   # regenerate examples/sample_meter.csv
 solar-advisor-mcp           # stdio server
 solar-advisor-mcp --http --port 8000   # Streamable HTTP at http://127.0.0.1:8000/mcp
 ```
@@ -85,12 +87,38 @@ Tariff YAML ──► price per slot    ─┘           ▲
 - **PV:** Open-Meteo 15-min global tilted irradiance and temperature → kWp × irradiance/1000 × performance ratio × temperature derate. If Open-Meteo is unreachable, a pvlib clear-sky estimate scaled by `cloud_factor` is used, and the output says so.
 - **Load:** a typical weekday profile (`workshop`, `shop`, `office`, `cold_storage`, `farm`) scaled to the site's daily kWh, or "same weekday last week" from a CSV with columns `timestamp,load_kw`.
 - **Tariffs:** YAML files in `src/advisor/tariffs/catalog/`. The prices there are **approximate examples with an as-of date**: replace them with the customer's contract. A Tempo day runs 06:00 to 06:00, so slots before 06:00 use the previous day's colour.
-- **Optimiser:** minimises import cost − export revenue + a penalty above subscribed power + a small battery wear cost. Constraints: power balance, state of charge with charge/discharge efficiency, power limits, optional "no grid charging", no battery export, and the battery ends the day at least as full as it started.
-- **Savings:** compared with the default self-consumption rule (store solar surplus, discharge when load exceeds solar) on the same forecasts. If the default rule ends the day emptier, refilling it is charged at the day's cheapest price, which keeps the estimate conservative.
+- **Optimiser:** minimises import cost − export revenue + a penalty above subscribed power + a small battery wear cost − the value of energy left at the end of the day. Constraints: power balance, state of charge with charge/discharge efficiency, power limits, optional "no grid charging", no battery export.
+- **Savings:** compared with the default self-consumption rule (store solar surplus, discharge when load exceeds solar) on the same forecasts. Both are compared at equal end-of-day charge: energy drawn from the battery is charged at the day's cheapest refill price.
+
+## Measuring savings (M2)
+
+`estimate_savings` replays a period day by day on measured data (CSV with `timestamp,load_kw,pv_kw`) and compares three ways to run the same battery:
+
+| Schedule | What it is |
+| --- | --- |
+| Default | The inverter's self-consumption rule: what the site does today |
+| Plan | Each evening, a plan is made from the load forecast; the next day the battery charges from the grid when the plan says so and keeps the plan's reserve, otherwise it behaves like the default |
+| Perfect | One optimisation over the whole period with full knowledge: the most the battery could have saved |
+
+`capture_rate` = plan savings / perfect savings. Solar is taken as known in the plan (past weather forecasts are not stored yet), so plan savings are slightly optimistic.
+
+Example on 4 weeks of synthetic data for a 36 kWp / 40 kWh workshop (`examples/sample_meter.csv`, 13 Oct to 9 Nov 2026):
+
+| Tariff | Default rule | Plan followed | Perfect | Plan saves |
+| --- | --- | --- | --- | --- |
+| HP/HC (22:00-06:00) | €435.65 | €415.09 | €412.80 | €20.56 (90% of possible) |
+| Tempo, all blue but 1 white day | €347.41 | €337.61 | €335.86 | €9.80 (85% of possible) |
+| Tempo (4 red, 3 white days) | €629.51 | €555.86 | €554.12 | €73.65 (98% of possible) |
+
+The lesson for sales: red Tempo days are where a plan pays most; on calm weeks the gain is a few euros.
+
+The optimiser credits energy left in the battery at the end of the day at its refill cost (cheapest price × round-trip efficiency) instead of forcing the battery to end as full as it started. The hard rule made a battery full of free weekend solar buy that energy back from the grid by Monday night (about €4 lost every Monday).
+
+Load forecasting uses scikit-learn's `HistGradientBoostingRegressor` (no system libraries needed on macOS) with features known the evening before: clock slot, weekday, French public holidays, and the same slot 7, 14, 21 and 28 days earlier. It is kept only if its error (WAPE) on the last 14 days beats the baseline.
 
 ## Roadmap
 
 - **M1 (this version):** sites, PV forecast, tariffs (Base, HP/HC, Tempo), optimiser, daily plan.
-- **M2:** load forecasting from real history (LightGBM vs last-week baseline), `estimate_savings` on actual data, monthly report.
+- **M2 (done):** learned load forecast with backtest, `estimate_savings` on measured data, stored plans, monthly report prompt.
 - **M3:** day-ahead spot prices (ENTSO-E), live Tempo colours (RTE), hosted HTTP deployment.
 - **M4 (after customer interviews):** one inverter cloud API, nightly plan email, MLflow tracking.

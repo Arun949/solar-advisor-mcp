@@ -31,7 +31,7 @@ def build_plan(
     """Plan for one site and day. Returns the plan and the PV source actually used."""
     pv_kw, pv_used = pv_fc.forecast_pv(site.latitude, site.longitude, site.pv, day, pv_source, cloud_factor)
     if load_csv:
-        load_kw = load_fc.last_week_load(load_fc.read_load_csv(load_csv), day)
+        load_kw, _ = load_fc.forecast_load(load_fc.read_load_csv(load_csv), day)
     else:
         load_kw = load_fc.profile_load(site.load_profile, site.daily_load_kwh, day)
     prices = tariffs.slot_prices(site.tariff_id, day, tempo_color, tempo_color_previous_day)
@@ -42,11 +42,13 @@ def build_plan(
 
     plan = optimize.optimize(pv, ld, p_imp, p_exp, site.battery, site.subscribed_kva, s0)
     base = optimize.default_rule(pv, ld, p_imp, p_exp, site.battery, s0)
-    cost_default = base.cost_eur + optimize.end_soc_adjustment(base, s0, p_imp, site.battery)
+    # Compare at equal end-of-day charge: each schedule pays to refill what it drew (or is credited for extra).
+    cost_plan = plan.cost_eur + optimize.refill_cost(plan.soc_kwh[-1], s0, p_imp, site.battery)
+    cost_default = base.cost_eur + optimize.refill_cost(base.soc_kwh[-1], s0, p_imp, site.battery)
     cost_none = optimize.no_battery_cost(pv, ld, p_imp, p_exp)
 
     blocks = report.blocks(prices.index, plan.charge_kw, plan.discharge_kw, pv, ld)
-    summary = report.summary_text(site.name, day.isoformat(), blocks, plan.cost_eur, cost_default, language)
+    summary = report.summary_text(site.name, day.isoformat(), blocks, cost_plan, cost_default, language)
 
     slots = None
     if include_slots:
@@ -66,10 +68,10 @@ def build_plan(
         day=day,
         tariff_id=site.tariff_id,
         pv_source=pv_used,
-        cost_with_plan_eur=round(plan.cost_eur, 2),
+        cost_with_plan_eur=round(cost_plan, 2),
         cost_default_rule_eur=round(cost_default, 2),
         cost_no_battery_eur=round(cost_none, 2),
-        savings_vs_default_eur=round(cost_default - plan.cost_eur, 2),
+        savings_vs_default_eur=round(cost_default - cost_plan, 2),
         pv_kwh=round(float(pv.sum() * SLOT_HOURS), 1),
         load_kwh=round(float(ld.sum() * SLOT_HOURS), 1),
         blocks=blocks,

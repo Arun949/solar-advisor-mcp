@@ -23,7 +23,8 @@ def evening_load():
 def test_flat_price_and_no_solar_gives_no_savings():
     load = np.full(N, 5.0)
     price = np.full(N, 0.2)
-    plan = optimize.optimize(np.zeros(N), load, price, np.zeros(N), BAT, 36, initial_soc_kwh=10)
+    plan = optimize.optimize(np.zeros(N), load, price, np.zeros(N), BAT, 36, initial_soc_kwh=10,
+                             end_at_least_start=True)
     assert plan.cost_eur >= optimize.no_battery_cost(np.zeros(N), load, price, np.zeros(N)) - 1e-6
 
 
@@ -39,9 +40,18 @@ def test_charges_off_peak_and_beats_default_rule():
 def test_soc_stays_within_bounds_and_ends_at_least_as_full():
     pv = np.zeros(N)
     pv[40:64] = 15.0
-    plan = optimize.optimize(pv, evening_load(), hphc_prices(), np.zeros(N), BAT, 36, initial_soc_kwh=10)
+    plan = optimize.optimize(pv, evening_load(), hphc_prices(), np.zeros(N), BAT, 36, initial_soc_kwh=10,
+                             end_at_least_start=True)
     assert plan.soc_kwh.min() >= 2 - 1e-6 and plan.soc_kwh.max() <= 20 + 1e-6
     assert plan.soc_kwh[-1] >= 10 - 1e-6
+
+
+def test_full_battery_is_not_refilled_from_grid_just_to_end_full():
+    """Regression: a battery full of free solar used to pay to refill itself by the end of the day."""
+    load = np.full(N, 3.0)
+    plan = optimize.optimize(np.zeros(N), load, hphc_prices(), np.zeros(N), BAT, 36, initial_soc_kwh=20)
+    assert plan.discharge_kw[24:88].sum() > 0  # uses the stored energy in peak hours
+    assert plan.soc_kwh[-1] < 20 - 1  # and does not buy it all back the same night
 
 
 def test_no_grid_charging_when_inverter_forbids_it():

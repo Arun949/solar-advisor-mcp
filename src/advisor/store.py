@@ -6,7 +6,7 @@ import os
 import sqlite3
 from pathlib import Path
 
-from advisor.models import Site
+from advisor.models import DailyPlan, Site
 
 
 def db_path() -> Path:
@@ -18,6 +18,8 @@ def db_path() -> Path:
 def _conn() -> sqlite3.Connection:
     conn = sqlite3.connect(db_path())
     conn.execute("CREATE TABLE IF NOT EXISTS sites (site_id TEXT PRIMARY KEY, data TEXT NOT NULL)")
+    conn.execute("CREATE TABLE IF NOT EXISTS plans (site_id TEXT, day TEXT, data TEXT NOT NULL, "
+                 "PRIMARY KEY (site_id, day))")
     return conn
 
 
@@ -38,3 +40,24 @@ def list_sites() -> list[Site]:
     with _conn() as conn:
         rows = conn.execute("SELECT data FROM sites ORDER BY site_id").fetchall()
     return [Site.model_validate_json(r[0]) for r in rows]
+
+
+def save_plan(plan: DailyPlan) -> None:
+    with _conn() as conn:
+        conn.execute("INSERT OR REPLACE INTO plans VALUES (?, ?, ?)",
+                     (plan.site_id, plan.day.isoformat(), plan.model_dump_json(exclude={"slots"})))
+
+
+def get_plan(site_id: str, day: str) -> DailyPlan:
+    with _conn() as conn:
+        row = conn.execute("SELECT data FROM plans WHERE site_id = ? AND day = ?", (site_id, day)).fetchone()
+    if row is None:
+        raise ValueError(f"No stored plan for site '{site_id}' on {day}")
+    return DailyPlan.model_validate_json(row[0])
+
+
+def list_plans(site_id: str, start: str, end: str) -> list[DailyPlan]:
+    with _conn() as conn:
+        rows = conn.execute("SELECT data FROM plans WHERE site_id = ? AND day BETWEEN ? AND ? ORDER BY day",
+                            (site_id, start, end)).fetchall()
+    return [DailyPlan.model_validate_json(r[0]) for r in rows]
