@@ -31,7 +31,7 @@ Resources: `tariffs://catalog`, `sites://{site_id}`. Prompts: `explain_plan` (me
 
 ## Install and run
 
-Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/).
+Requires Python 3.11 to 3.14 (3.13 recommended; the repo pins it in `.python-version`) and [uv](https://docs.astral.sh/uv/).
 
 ```bash
 uv venv && source .venv/bin/activate

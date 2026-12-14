@@ -3,7 +3,7 @@ name = "solar-advisor-mcp"
 version = "0.1.0"
 description = "MCP server that turns PV forecasts, load forecasts and French tariffs into a daily battery charge/discharge plan."
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.11,<3.15"
 dependencies = [
     "mcp>=2.3,<3",
     "pvlib>=0.11",
