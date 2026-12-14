@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "solar-advisor": {
+      "command": "/ABSOLUTE/PATH/solar-advisor-mcp/.venv/bin/solar-advisor-mcp"
+    }
+  }
+}
