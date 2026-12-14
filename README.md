@@ -32,7 +32,7 @@ Resources: `tariffs://catalog`, `sites://{site_id}`, `plans://{site_id}/{day}`. 
 
 ## Install and run
 
-Requires Python 3.11 to 3.14 (3.13 recommended; the repo pins it in `.python-version`) and [uv](https://docs.astral.sh/uv/).
+Requires Python 3.12 to 3.14 (3.13 recommended; the repo pins it in `.python-version`) and [uv](https://docs.astral.sh/uv/).
 
 ```bash
 uv venv && source .venv/bin/activate
@@ -80,7 +80,7 @@ The server listens on `http://localhost:8000/mcp`. It has no authentication yet:
 
 | Workflow | Runs on | Does |
 | --- | --- | --- |
-| `ci.yml` | push to main, every PR | Ruff; tests on Python 3.11–3.13 (Linux) and 3.13 (macOS); MCP server smoke test; wheel + Docker build; container serves MCP over HTTP |
+| `ci.yml` | push to main, every PR | Ruff; tests on Python 3.12–3.13 (Linux) and 3.13 (macOS); MCP server smoke test; wheel + Docker build; container serves MCP over HTTP |
 | `security.yml` | push to main, every PR, Mondays | CodeQL (Python + Actions), pip-audit, Bandit, gitleaks secret scan, dependency review on PRs |
 | `release.yml` | tag `vX.Y.Z` | tests, checks the tag matches `pyproject.toml`, GitHub Release with wheel + sdist and build provenance, Docker image to GHCR with SBOM |
 | Dependabot | weekly | Python packages, Actions, Docker base image |
