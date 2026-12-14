@@ -58,6 +58,8 @@ class Site(BaseModel):
     export_price_eur_kwh: float = Field(0.0, ge=0, description="Price paid for surplus sent to the grid")
     load_profile: LoadProfile = "workshop"
     daily_load_kwh: float = Field(gt=0, description="Typical weekday consumption in kWh")
+    contact_email: str | None = Field(None, description="Where the nightly plan email goes")
+    language: Literal["fr", "en"] = Field("fr", description="Language of emails and plans for this site")
 
 
 class SlotPlan(BaseModel):
@@ -87,6 +89,7 @@ class DailyPlan(BaseModel):
     pv_source: str = Field("", description="Weather source actually used for the PV forecast")
     tempo_color: str | None = Field(None, description="Tempo colour used for the day (Tempo tariffs only)")
     tariff_note: str = Field("", description="Where the Tempo colour came from, or what was assumed")
+    load_forecast_method: str = Field("profile", description="model, last_week or profile")
     cost_with_plan_eur: float
     cost_default_rule_eur: float
     cost_no_battery_eur: float
@@ -167,3 +170,31 @@ class SpotPrices(BaseModel):
     negative_slots: int = Field(description="15-min slots with a negative price")
     hourly_avg_eur_mwh: dict[str, float]
     slot_eur_mwh: list[float] = Field(description="EUR/MWh per 15-min slot from 00:00 local time")
+
+
+class ConnectResult(BaseModel):
+    site_id: str
+    solaredge_site: dict
+    connected: bool
+    note: str = ""
+
+
+class SyncResult(BaseModel):
+    site_id: str
+    start: date
+    end: date
+    synced_slots: int
+    pv_kwh: float = 0.0
+    load_kwh: float | None = None
+    note: str = ""
+
+
+class UploadResult(BaseModel):
+    path: str = Field(description="Pass this as meter_csv_path or load_csv_path")
+    rows: int
+
+
+class EmailPreview(BaseModel):
+    to: str | None
+    subject: str
+    text: str

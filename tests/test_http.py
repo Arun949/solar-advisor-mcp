@@ -9,6 +9,7 @@ import pytest
 import uvicorn
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
+from mcp.server.mcpserver.exceptions import ToolError
 
 from advisor import http, server, store
 from advisor.models import Battery, PVSystem, Site
@@ -52,9 +53,9 @@ def test_hosted_mode_reads_only_uploaded_files(monkeypatch, tmp_path):
     with pytest.raises(ValueError, match="upload_csv"):
         server._csv_path("../../etc/passwd")
     out = server.upload_csv("h", "Meter Nov", "timestamp,load_kw,pv_kw\n2026-11-01T00:00:00Z,1,0\n")
-    assert out == {"path": "h/meter-nov.csv", "rows": 1}
-    assert server._csv_path(out["path"]).endswith("uploads/h/meter-nov.csv")
-    with pytest.raises(ValueError, match="header"):
+    assert (out.path, out.rows) == ("h/meter-nov.csv", 1)
+    assert server._csv_path(out.path).endswith("uploads/h/meter-nov.csv")
+    with pytest.raises(ToolError, match="header"):
         server.upload_csv("h", "x", "1,2,3\n")
 
 

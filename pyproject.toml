@@ -1,6 +1,6 @@
 [project]
 name = "solar-advisor-mcp"
-version = "0.6.0"
+version = "0.9.0"
 description = "MCP server that turns PV forecasts, load forecasts and French tariffs into a daily battery charge/discharge plan."
 readme = "README.md"
 requires-python = ">=3.12,<3.15"
@@ -22,6 +22,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.6"]
+tracking = ["mlflow-skinny>=3"]
 
 [project.scripts]
 solar-advisor-mcp = "advisor.server:main"

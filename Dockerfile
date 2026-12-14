@@ -5,7 +5,7 @@ COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 WORKDIR /src
 COPY pyproject.toml README.md ./
 COPY src ./src
-RUN uv venv /opt/venv && VIRTUAL_ENV=/opt/venv uv pip install --no-cache .
+RUN uv venv /opt/venv && VIRTUAL_ENV=/opt/venv uv pip install --no-cache ".[tracking]"
 
 FROM python:3.13-slim
 RUN useradd --create-home --uid 10001 advisor

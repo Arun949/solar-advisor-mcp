@@ -23,6 +23,9 @@ Estimated cost: €53.73 vs €73.04 with the default inverter setting, saving �
 | `list_sites` | List saved sites |
 | `get_pv_forecast` | PV kW per 15-min slot for a day (Open-Meteo, or an offline clear-sky estimate) |
 | `get_tariff` | Price windows for a tariff on a day (HP/HC hours; for Tempo, the day's real colour is looked up) |
+| `connect_solaredge` | Link a site to its SolarEdge monitoring account (read-only API key, checked then stored, never shown) |
+| `sync_measurements` | Download measured 15-min PV and consumption from SolarEdge; then savings, PV scoring and load forecasts need no CSV |
+| `preview_plan_email` | The nightly email a site would get (subject and text), without sending |
 | `upload_csv` | Send a meter or load CSV to a hosted server; returns the path to use in the other tools |
 | `score_pv_forecasts` | How good were past PV forecasts? Energy bias, error in % of peak, skill vs "same as yesterday" |
 | `get_spot_prices` | French day-ahead prices per 15 min (ENTSO-E), with cheapest and dearest hours |
@@ -114,7 +117,7 @@ claude mcp add --transport http solar-advisor https://<your-app-name>.fly.dev/mc
 | `release.yml` | tag `vX.Y.Z` | tests, checks the tag matches `pyproject.toml`, GitHub Release with wheel + sdist and build provenance, Docker image to GHCR with SBOM |
 | Dependabot | weekly | Python packages, Actions, Docker base image |
 
-To release: bump `version` in `pyproject.toml`, merge, then `git tag v0.6.0 && git push origin v0.6.0`. See [SECURITY.md](SECURITY.md) for reporting issues.
+To release: bump `version` in `pyproject.toml`, merge, then `git tag v0.9.0 && git push origin v0.9.0`. See [SECURITY.md](SECURITY.md) for reporting issues.
 
 ## Configuration
 
@@ -125,6 +128,9 @@ To release: bump `version` in `pyproject.toml`, merge, then `git tag v0.6.0 && g
 | `SOLAR_ADVISOR_TOKENS` | unset | HTTP mode: comma-separated bearer tokens. Required on a public address |
 | `SOLAR_ADVISOR_PUBLIC_HOSTS` | unset | HTTP mode: public host name(s), e.g. `my-app.fly.dev`, checked against the Host header |
 | `SOLAR_ADVISOR_DATA_DIR` | `<db folder>/uploads` | Where `upload_csv` stores files |
+| `SOLAR_ADVISOR_ADMIN_TOKEN` | unset | Bearer token for `POST /admin/nightly` (hosted nightly emails) |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_STARTTLS` | unset, 587, -, -, -, 1 | Mail server for the nightly email. Unset host = save `.eml` files to `SOLAR_ADVISOR_OUTBOX` instead |
+| `MLFLOW_TRACKING_URI` | unset | MLflow server to log plans, savings and forecast scores to (needs the `tracking` extra) |
 | `SOLAR_ADVISOR_TEMPO` | on | Set to `off` to never fetch Tempo colours (cache only; unknown days count as blue) |
 | `SOLAR_ADVISOR_TEMPO_BASE` | `https://jourtempo.fr/api/v1` | Where Tempo colours come from |
 | `OPEN_METEO_API_KEY` | unset | Use Open-Meteo's commercial endpoint. **The free API is for non-commercial use only**: get a paid plan before serving paying customers. |
@@ -141,6 +147,9 @@ Tariff YAML ──► price per slot    ─┘           ▲
 - **PV:** Open-Meteo 15-min global tilted irradiance and temperature → kWp × irradiance/1000 × performance ratio × temperature derate. If Open-Meteo is unreachable, a pvlib clear-sky estimate scaled by `cloud_factor` is used, and the output says so.
 - **Load:** a typical weekday profile (`workshop`, `shop`, `office`, `cold_storage`, `farm`) scaled to the site's daily kWh, or "same weekday last week" from a CSV with columns `timestamp,load_kw`.
 - **Tariffs:** YAML files in `src/advisor/tariffs/catalog/`. The prices there are **approximate examples with an as-of date**: replace them with the customer's contract. A Tempo day runs 06:00 to 06:00, so slots before 06:00 use the previous day's colour.
+- **Inverter data (SolarEdge):** `connect_solaredge` checks the key against the site's details (and warns if the kWp differs from the registered size). `sync_measurements` pulls 15-min PV and consumption, 28 days per request (SolarEdge allows 300 requests a day), and continues from the last synced day. With 3+ weeks of synced load, `daily_plan` and `get_load_forecast` learn from it automatically. Sites without a SolarEdge consumption meter only return PV: use a Linky load CSV for consumption. API keys sit in the SQLite file in clear: keep the database on a private volume.
+- **Nightly plan email:** sites registered with `contact_email` get tomorrow's plan by email (in the site's `language`, French by default). Run `solar-advisor-mcp --nightly` from cron, or on the hosted server set `SOLAR_ADVISOR_ADMIN_TOKEN` and let `.github/workflows/nightly.yml` call `POST /admin/nightly` at 17:00 UTC (repository secrets `ADVISOR_URL`, `ADVISOR_ADMIN_TOKEN`). The run syncs the inverter first, stores each plan, and one failing site doesn't stop the others. Without `SMTP_HOST` emails are written to an outbox folder as `.eml` files, so you can check them before sending for real.
+- **MLflow tracking (optional):** `pip install ".[tracking]"` (the Docker image has it) and set `MLFLOW_TRACKING_URI` to an MLflow server, e.g. `uvx mlflow server --backend-store-uri sqlite:///mlflow.db --port 5000`. Every stored plan (`daily_plan`, nightly), savings replay, PV-forecast score and load-model backtest becomes a run in the experiments `solar-advisor/daily-plans`, `savings`, `pv-forecast-skill` and `load-forecast`, so you can chart savings, forecast error and model wins per site over time. Tracking errors are logged and never break a plan; MLflow telemetry is switched off.
 - **PV forecast scoring:** every Open-Meteo forecast made by `get_pv_forecast` or `daily_plan` is saved (clear-sky estimates are not). `score_pv_forecasts` takes the last forecast issued before each day began and compares it with measured PV. A steady energy bias usually means the site's kWp, tilt, azimuth or losses are wrong. Run `daily_plan` every evening to build the record.
 - **Spot prices:** tariff `spot_indexed` prices each slot as day-ahead price x `spot_factor` + `adder_eur_kwh` (example values in the catalog: set them from the customer's contract). Prices come from ENTSO-E (France, 15-min since 2025-10-01, published around 13:00 the day before) and are cached. If a day isn't published yet, the most recent cached day of the past week stands in and `tariff_note` says so.
 - **Tempo colours:** fetched from the free [Jour Tempo API](https://jourtempo.fr/api/) (data from RTE's Tempo Like Supply Contract, no key) and cached in SQLite, so a day is downloaded once. RTE publishes tomorrow's colour around 11:00; before that `daily_plan` assumes blue and says so in `tariff_note`. `estimate_savings` fetches the period's real colours unless you list red and white days yourself. Credit "RTE, via Jour Tempo" when you show colours publicly.
@@ -178,4 +187,4 @@ Load forecasting uses scikit-learn's `HistGradientBoostingRegressor` (no system 
 - **M1 (this version):** sites, PV forecast, tariffs (Base, HP/HC, Tempo), optimiser, daily plan.
 - **M2 (done):** learned load forecast with backtest, `estimate_savings` on measured data, stored plans, monthly report prompt.
 - **M3 (done):** live Tempo colours (done), day-ahead spot prices (done), stored PV forecasts with scoring (done), hosted HTTP deployment with tokens (done).
-- **M4 (after customer interviews):** one inverter cloud API, nightly plan email, MLflow tracking.
+- **M4 (done):** SolarEdge monitoring API, nightly plan email, MLflow tracking.

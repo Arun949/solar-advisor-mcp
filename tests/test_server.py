@@ -60,3 +60,12 @@ def test_open_meteo_parse_shifts_to_slot_start():
     first = df.index[0]
     assert first.strftime("%H:%M") == "11:00"  # 10:00 UTC slot start = 11:00 Paris in winter
     assert df["gti_wm2"].tolist() == [400.0, 0.0]
+
+
+def test_expected_errors_reach_the_model():
+    async def run():
+        async with Client(mcp) as c:
+            r = await c.call_tool("daily_plan", {"site_id": "nope"})
+            assert r.is_error and "register_site" in r.content[0].text
+
+    anyio.run(run)

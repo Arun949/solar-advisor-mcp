@@ -1,0 +1,35 @@
+name: Nightly plan emails
+
+# Asks the hosted server to plan tomorrow and email each site, at 17:00 UTC
+# (18:00 Paris in winter, 19:00 in summer), after RTE and ENTSO-E have published.
+# Needs repository secrets ADVISOR_URL (e.g. https://my-app.fly.dev) and
+# ADVISOR_ADMIN_TOKEN (same value as SOLAR_ADVISOR_ADMIN_TOKEN on the server).
+# Without them the job does nothing.
+
+on:
+  schedule:
+    - cron: "0 17 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  nightly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Trigger the nightly run
+        env:
+          ADVISOR_URL: ${{ secrets.ADVISOR_URL }}
+          ADVISOR_ADMIN_TOKEN: ${{ secrets.ADVISOR_ADMIN_TOKEN }}
+        run: |
+          if [ -z "$ADVISOR_URL" ] || [ -z "$ADVISOR_ADMIN_TOKEN" ]; then
+            echo "ADVISOR_URL / ADVISOR_ADMIN_TOKEN not set: nothing to do."
+            exit 0
+          fi
+          curl -fsS --retry 3 --retry-delay 20 --max-time 600 -X POST \
+            -H "Authorization: Bearer $ADVISOR_ADMIN_TOKEN" \
+            "$ADVISOR_URL/admin/nightly" | tee result.json
+          if grep -q '"status":"failed"' result.json; then
+            echo "::warning::At least one site failed; see result.json above"
+          fi
