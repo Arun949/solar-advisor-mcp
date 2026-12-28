@@ -1,13 +1,13 @@
 # Solar + battery advisor MCP server over Streamable HTTP (http://<host>:8000/mcp).
 # Needs SOLAR_ADVISOR_TOKENS (comma-separated bearer tokens); GET /healthz is open.
-FROM python:3.13-slim AS build
+FROM python:3.15-slim AS build
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 WORKDIR /src
 COPY pyproject.toml README.md ./
 COPY src ./src
 RUN uv venv /opt/venv && VIRTUAL_ENV=/opt/venv uv pip install --no-cache ".[tracking]"
 
-FROM python:3.13-slim
+FROM python:3.15-slim
 RUN useradd --create-home --uid 10001 advisor
 COPY --from=build /opt/venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH" \
